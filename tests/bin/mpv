@@ -10,8 +10,24 @@ for arg in "$@"; do
     esac
 done
 
+fail=0
+if [[ "${MPV_FAIL_ALWAYS:-0}" == "1" ]]; then
+    fail=1
+elif [[ "${MPV_FAIL_FIRST:-0}" == "1" && -n "${MPV_LOG:-}" && ! -e "${MPV_LOG}.failed" ]]; then
+    : > "${MPV_LOG}.failed"
+    fail=1
+fi
+
 if [[ -n "${MPV_LOG:-}" ]]; then
-    printf '%s\n' "$*" >> "$MPV_LOG"
+    log_line="$*"
+    if [[ "${LIBGL_ALWAYS_SOFTWARE:-}" == "1" ]]; then
+        log_line="$log_line [LIBGL_ALWAYS_SOFTWARE=1]"
+    fi
+    printf '%s\n' "$log_line" >> "$MPV_LOG"
+fi
+
+if (( fail )); then
+    exit 134
 fi
 
 if [[ -n "$wl_dir" && "${MPV_NO_SAVE:-0}" != "1" ]]; then

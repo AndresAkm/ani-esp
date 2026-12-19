@@ -29,6 +29,13 @@ watch_later_position() {
     return 1
 }
 
+compat_mode_requested() {
+    case "${ANI_ESP_COMPAT:-}" in
+        1|true|TRUE|yes|YES|on|ON) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # play_media <stream> <etiqueta> <inicio>: fija POSITION.
 play_media() {
     local stream="$1" label="$2" start="${3:-00:00:00}"
@@ -65,9 +72,20 @@ play_media() {
         args+=(--user-agent="$USER_AGENT")
         args+=(--http-header-fields="Sec-Fetch-Site: same-origin,Referer: ${STREAM_REFERER},Accept-Language: es-ES,es;q=0.9")
     fi
-    args+=("$stream")
 
-    mpv "${args[@]}" > /dev/null
+    if compat_mode_requested; then
+        warn "Se activó el modo de compatibilidad de mpv (--vo=x11 --hwdec=no, LIBGL_ALWAYS_SOFTWARE=1)."
+        if ! LIBGL_ALWAYS_SOFTWARE=1 mpv "${args[@]}" --vo=x11 --hwdec=no "$stream" > /dev/null; then
+            warn "mpv también falló en modo de compatibilidad."
+        fi
+    elif ! mpv "${args[@]}" "$stream" > /dev/null; then
+        warn "mpv falló; reintentando en modo de compatibilidad (--vo=x11 --hwdec=no, LIBGL_ALWAYS_SOFTWARE=1)."
+        rm -rf "$wl_dir"
+        mkdir -p "$wl_dir"
+        if ! LIBGL_ALWAYS_SOFTWARE=1 mpv "${args[@]}" --vo=x11 --hwdec=no "$stream" > /dev/null; then
+            warn "mpv también falló en modo de compatibilidad."
+        fi
+    fi
 
     POSITION=$(watch_later_position "$wl_dir") || POSITION="$start"
 }

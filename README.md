@@ -74,6 +74,22 @@ incluyendo series con temporadas y películas.
   como `T1 E1`, `T2 E10`, etc., y el historial guarda una clave numérica
   equivalente.
 
+## Compatibilidad de mpv
+
+Si `mpv` falla al iniciar (por ejemplo por Vulkan/Zink o por un `--vo` no
+disponible en una máquina virtual), `ani-esp` reintenta automáticamente con
+`--vo=x11 --hwdec=no` y `LIBGL_ALWAYS_SOFTWARE=1`, conservando el audio, los
+headers/Referer del proveedor y `--watch-later-directory`. Se muestra un aviso
+al activarse el modo de compatibilidad.
+
+Para forzarlo desde el principio:
+
+```bash
+ANI_ESP_COMPAT=1 ani-esp "frieren"
+```
+
+También se aceptan los valores `true`, `yes` y `on`.
+
 ## Flujo de uso
 
 1. Ejecutas `ani-esp`

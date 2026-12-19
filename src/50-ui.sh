@@ -21,6 +21,9 @@ show_help() {
           --set-provider <nombre>
                                 Guardar el proveedor predeterminado
 
+    Variables:
+      ANI_ESP_COMPAT=1          Forzar mpv en modo compatibilidad (--vo=x11 --hwdec=no)
+
     Ejemplos:
       ani-esp
       ani-esp "sousou no frieren"

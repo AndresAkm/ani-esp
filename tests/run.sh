@@ -117,6 +117,9 @@ run_cli() {
         export MPV_LOG="$case_dir/mpv.log"
         export MPV_END_POSITION="${MPV_END_POSITION:-65.4}"
         export MPV_NO_SAVE="${MPV_NO_SAVE:-0}"
+        export MPV_FAIL_FIRST="${MPV_FAIL_FIRST:-0}"
+        export MPV_FAIL_ALWAYS="${MPV_FAIL_ALWAYS:-0}"
+        export ANI_ESP_COMPAT="${ANI_ESP_COMPAT:-}"
         if [[ -n "${CLI_STDIN:-}" ]]; then
             exec < "$CLI_STDIN"
         else
@@ -359,6 +362,7 @@ cli "$CASE" -h
 check_eq "-h: exit 0" "0" "$LAST_CODE"
 check_contains "-h: muestra uso" "$LAST_OUT" "Uso: ani-esp"
 check_contains "-h: muestra opción de proveedor" "$LAST_OUT" "--provider"
+check_contains "-h: muestra variable de compatibilidad" "$LAST_OUT" "ANI_ESP_COMPAT"
 check_true "-h: no crea historial" test ! -e "$CASE/home/ani-esp"
 
 cli "$CASE" -v
@@ -459,6 +463,69 @@ check_eq "config inválida: exit 0" "0" "$LAST_CODE"
 check_contains "config inválida: avisa" "$LAST_OUT" "no es válido"
 check_file_contains "config inválida: usa jkanime" "$CASE/curl.log" "GET https://jkanime.net/buscar/nosource/"
 check_file_not_contains "config inválida: no usa verani.me" "$CASE/curl.log" "https://verani.me/"
+
+CASE=$(make_case mpv_fallback_jkanime)
+set_queue "$CASE" "⏎  Menú"
+MPV_FAIL_FIRST=1
+cli "$CASE" "movie"
+unset MPV_FAIL_FIRST
+FIRST=$(sed -n '1p' "$CASE/mpv.log")
+SECOND=$(sed -n '2p' "$CASE/mpv.log")
+check_eq "mpv fallback jkanime: exit 0" "0" "$LAST_CODE"
+check_eq "mpv fallback jkanime: dos intentos" "2" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_not_contains "mpv fallback jkanime: primer intento normal" "$FIRST" "--vo=x11"
+check_contains "mpv fallback jkanime: segundo con x11 sin hwdec" "$SECOND" "--vo=x11 --hwdec=no"
+check_contains "mpv fallback jkanime: segundo con software" "$SECOND" "[LIBGL_ALWAYS_SOFTWARE=1]"
+check_contains "mpv fallback jkanime: conserva watch-later" "$SECOND" "--watch-later-directory="
+check_contains "mpv fallback jkanime: conserva URL" "$SECOND" "https://cdn.example/um.mp4"
+check_contains "mpv fallback jkanime: avisa compatibilidad" "$LAST_OUT" "modo de compatibilidad"
+check_eq "mpv fallback jkanime: guarda progreso" "00:01:05" "$(history_field "$CASE" '.animes["Movie Test"].progress')"
+
+CASE=$(make_case mpv_fallback_veranime)
+set_queue "$CASE" "⏎  Menú"
+MPV_FAIL_FIRST=1
+cli "$CASE" -p veranime "coraline"
+unset MPV_FAIL_FIRST
+FIRST=$(sed -n '1p' "$CASE/mpv.log")
+SECOND=$(sed -n '2p' "$CASE/mpv.log")
+check_eq "mpv fallback veranime: exit 0" "0" "$LAST_CODE"
+check_eq "mpv fallback veranime: dos intentos" "2" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_contains "mpv fallback veranime: headers primer intento" "$FIRST" "Referer: https://www.mp4upload.com/embed-movie.html"
+check_contains "mpv fallback veranime: user-agent primer intento" "$FIRST" "--user-agent=Mozilla/5.0"
+check_contains "mpv fallback veranime: headers reintento" "$SECOND" "Referer: https://www.mp4upload.com/embed-movie.html"
+check_contains "mpv fallback veranime: user-agent reintento" "$SECOND" "--user-agent=Mozilla/5.0"
+check_contains "mpv fallback veranime: segundo con x11 sin hwdec" "$SECOND" "--vo=x11 --hwdec=no"
+check_contains "mpv fallback veranime: segundo con software" "$SECOND" "[LIBGL_ALWAYS_SOFTWARE=1]"
+check_contains "mpv fallback veranime: avisa compatibilidad" "$LAST_OUT" "modo de compatibilidad"
+
+CASE=$(make_case mpv_compat_forced)
+set_queue "$CASE" "⏎  Menú"
+ANI_ESP_COMPAT=1
+cli "$CASE" -p veranime "coraline"
+unset ANI_ESP_COMPAT
+check_eq "mpv compat forzado: exit 0" "0" "$LAST_CODE"
+check_eq "mpv compat forzado: un intento" "1" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_file_contains "mpv compat forzado: x11 sin hwdec" "$CASE/mpv.log" "--vo=x11 --hwdec=no"
+check_file_contains "mpv compat forzado: software" "$CASE/mpv.log" "[LIBGL_ALWAYS_SOFTWARE=1]"
+check_file_contains "mpv compat forzado: headers" "$CASE/mpv.log" "Referer: https://www.mp4upload.com/embed-movie.html"
+check_file_contains "mpv compat forzado: user-agent" "$CASE/mpv.log" "--user-agent=Mozilla/5.0"
+check_contains "mpv compat forzado: aviso" "$LAST_OUT" "modo de compatibilidad"
+check_eq "mpv compat forzado: guarda progreso" "00:01:05" "$(history_field "$CASE" '.animes["Los mundos de Coraline"].progress')"
+
+CASE=$(make_case mpv_fallback_fails)
+set_queue "$CASE" "⏎  Menú"
+MPV_FAIL_ALWAYS=1
+cli "$CASE" -p veranime "coraline"
+unset MPV_FAIL_ALWAYS
+FIRST=$(sed -n '1p' "$CASE/mpv.log")
+SECOND=$(sed -n '2p' "$CASE/mpv.log")
+check_eq "mpv fallback agotado: exit 0" "0" "$LAST_CODE"
+check_eq "mpv fallback agotado: dos intentos" "2" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_not_contains "mpv fallback agotado: primer intento normal" "$FIRST" "--vo=x11"
+check_contains "mpv fallback agotado: reintento con x11" "$SECOND" "--vo=x11 --hwdec=no"
+check_contains "mpv fallback agotado: reintento con software" "$SECOND" "[LIBGL_ALWAYS_SOFTWARE=1]"
+check_contains "mpv fallback agotado: avisa reintento" "$LAST_OUT" "reintentando en modo de compatibilidad"
+check_contains "mpv fallback agotado: avisa segundo fallo" "$LAST_OUT" "también falló en modo de compatibilidad"
 
 # ── Resumen ──────────────────────────────────────────────────
 printf '\n%d ok, %d fallos\n' "$PASS" "$FAIL"
