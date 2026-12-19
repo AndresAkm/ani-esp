@@ -27,6 +27,7 @@ if [[ -n "${MPV_LOG:-}" ]]; then
 fi
 
 if (( fail )); then
+    [[ -n "${MPV_ERROR_MESSAGE:-}" ]] && printf '%s\n' "$MPV_ERROR_MESSAGE" >&2
     exit 134
 fi
 

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-cat > /dev/null
+if [[ -n "${FZF_LOG:-}" ]]; then
+    { printf '%s\n' '---'; cat; } >> "$FZF_LOG"
+else
+    cat > /dev/null
+fi
 
 queue="${FZF_QUEUE:-}"
 [[ -n "$queue" && -s "$queue" ]] || exit 130

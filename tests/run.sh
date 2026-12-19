@@ -90,6 +90,7 @@ make_case() {
     : > "$dir/queue"
     : > "$dir/curl.log"
     : > "$dir/mpv.log"
+    : > "$dir/fzf.log"
     printf '%s' "$dir"
 }
 
@@ -113,12 +114,14 @@ run_cli() {
         export PATH="$TMPBIN:$PATH"
         export FIXTURE_DIR="$FIXTURES"
         export FZF_QUEUE="$case_dir/queue"
+        export FZF_LOG="$case_dir/fzf.log"
         export CURL_LOG="$case_dir/curl.log"
         export MPV_LOG="$case_dir/mpv.log"
         export MPV_END_POSITION="${MPV_END_POSITION:-65.4}"
         export MPV_NO_SAVE="${MPV_NO_SAVE:-0}"
         export MPV_FAIL_FIRST="${MPV_FAIL_FIRST:-0}"
         export MPV_FAIL_ALWAYS="${MPV_FAIL_ALWAYS:-0}"
+        export MPV_ERROR_MESSAGE="${MPV_ERROR_MESSAGE:-}"
         export ANI_ESP_COMPAT="${ANI_ESP_COMPAT:-}"
         if [[ -n "${CLI_STDIN:-}" ]]; then
             exec < "$CLI_STDIN"
@@ -209,6 +212,10 @@ check_eq "extract_video_url_veranime descarta anuncios" "https://cdn.example/rea
     "$(unit_value 'extract_video_url_veranime "$FIXTURE_DIR/verani_player_ad.html"')"
 check_eq "extract_video_url_veranime fallback URL directa" "https://cdn.example/generico.m3u8?token=abc" \
     "$(unit_value 'extract_video_url_veranime "$FIXTURE_DIR/verani_player_generic.html"')"
+check_eq "history_episode_display jkanime" "Ep. 2" \
+    "$(unit_value 'history_episode_display "2"')"
+check_eq "history_episode_display veranime" "T1 E10" \
+    "$(unit_value 'history_episode_display "10010"')"
 
 # ── Flujo completo ───────────────────────────────────────────
 CASE=$(make_case flujo)
@@ -226,12 +233,14 @@ check_eq "flujo: exit 0" "0" "$LAST_CODE"
 check_contains "flujo: muestra reproducción" "$LAST_OUT" "Reproduciendo"
 check_eq "flujo: mpv invocado 5 veces" "5" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
 check_file_contains "flujo: usa el reproductor preferido" "$CASE/mpv.log" "https://cdn.example/um.mp4"
+check_file_contains "flujo: separa la URL con --" "$CASE/mpv.log" "-- https://cdn.example/um.mp4"
 check_file_contains "flujo: etiqueta del episodio" "$CASE/mpv.log" "Sousou no Frieren - Episodio 1"
 check_file_contains "flujo: resuelve paginado (episodio 3)" "$CASE/curl.log" "https://jkanime.net/sousou-no-frieren/3/"
 check_eq "flujo: historial v2" "2" "$(history_field "$CASE" '.version')"
 check_eq "flujo: último anime" "Sousou no Frieren" "$(history_field "$CASE" '.last')"
 check_eq "flujo: último capítulo" "2" "$(history_field "$CASE" '.animes["Sousou no Frieren"].last_cap')"
 check_eq "flujo: progreso guardado" "00:01:05" "$(history_field "$CASE" '.animes["Sousou no Frieren"].progress')"
+check_eq "flujo: proveedor guardado" "jkanime" "$(history_field "$CASE" '.animes["Sousou no Frieren"].provider')"
 check_true "flujo: campo updated presente" test -n "$(history_field "$CASE" '.animes["Sousou no Frieren"].updated // empty')"
 
 # ── -c con argumento ─────────────────────────────────────────
@@ -253,6 +262,7 @@ set_queue "$CASE" "✕  Salir"
 
 cli "$CASE" -c
 check_eq "-c sin argumento: exit 0" "0" "$LAST_CODE"
+check_not_contains "-c sin argumento: no pregunta por el último anime" "$LAST_OUT" "Último anime"
 check_file_contains "-c sin argumento: retoma progreso" "$CASE/mpv.log" "--start=00:00:40"
 check_file_contains "-c sin argumento: retoma episodio 2" "$CASE/mpv.log" "Sousou no Frieren - Episodio 2"
 
@@ -267,6 +277,123 @@ check_contains "-c episodio inexistente: avisa" "$LAST_OUT" "ya no está disponi
 check_file_contains "-c episodio inexistente: arranca de cero" "$CASE/mpv.log" "--start=00:00:00"
 check_file_not_contains "-c episodio inexistente: no usa progreso viejo" "$CASE/mpv.log" "--start=00:00:30"
 check_eq "-c episodio inexistente: guarda el nuevo" "1" "$(history_field "$CASE" '.animes["Sousou no Frieren"].last_cap')"
+
+CASE=$(make_case startup_continue)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z","provider":"jkanime"}}}'
+printf 'PROVIDER=veranime\n' > "$CASE/home/ani-esp/config"
+set_queue "$CASE" "▶  Continuar el último anime" "✕  Salir"
+cli "$CASE"
+check_eq "inicio continuar: exit 0" "0" "$LAST_CODE"
+check_contains "inicio continuar: muestra último anime" "$LAST_OUT" "Último anime:"
+check_contains "inicio continuar: muestra título guardado" "$LAST_OUT" "Sousou no Frieren"
+check_contains "inicio continuar: muestra proveedor" "$LAST_OUT" "Proveedor:"
+check_contains "inicio continuar: muestra minuto guardado" "$LAST_OUT" "Minuto en que lo dejaste:"
+check_contains "inicio continuar: muestra progreso guardado" "$LAST_OUT" "00:00:40"
+check_file_contains "inicio continuar: ofrece continuar último" "$CASE/fzf.log" "▶  Continuar el último anime"
+check_file_contains "inicio continuar: ofrece ver empezados" "$CASE/fzf.log" "☰  Ver animes empezados"
+check_file_contains "inicio continuar: ofrece buscar otro" "$CASE/fzf.log" "🔍  Buscar otro anime"
+check_file_contains "inicio continuar: usa el proveedor guardado" "$CASE/curl.log" "GET https://jkanime.net/buscar/Sousou%20no%20Frieren/"
+check_file_not_contains "inicio continuar: no usa el proveedor activo" "$CASE/curl.log" "https://verani.me/"
+check_eq "inicio continuar: una reproducción" "1" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_file_contains "inicio continuar: retoma progreso" "$CASE/mpv.log" "--start=00:00:40"
+check_file_contains "inicio continuar: retoma episodio 2" "$CASE/mpv.log" "Sousou no Frieren - Episodio 2"
+
+CASE=$(make_case startup_decline)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z"}}}'
+set_queue "$CASE" "🔍  Buscar otro anime" "1  ·  Sousou no Frieren - 1" "✕  Salir"
+printf 'frieren\n' > "$CASE/stdin"
+CLI_STDIN="$CASE/stdin"
+cli "$CASE"
+unset CLI_STDIN
+check_eq "inicio rechazar: exit 0" "0" "$LAST_CODE"
+check_contains "inicio rechazar: muestra último anime" "$LAST_OUT" "Último anime:"
+check_contains "inicio rechazar: muestra progreso guardado" "$LAST_OUT" "00:00:40"
+check_eq "inicio rechazar: una reproducción" "1" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_file_contains "inicio rechazar: busca por nombre" "$CASE/curl.log" "GET https://jkanime.net/buscar/frieren/"
+check_file_contains "inicio rechazar: reproduce episodio elegido" "$CASE/mpv.log" "Sousou no Frieren - Episodio 1"
+check_file_contains "inicio rechazar: arranca desde cero" "$CASE/mpv.log" "--start=00:00:00"
+check_file_not_contains "inicio rechazar: no retoma progreso viejo" "$CASE/mpv.log" "--start=00:00:40"
+
+CASE=$(make_case startup_list_menu)
+write_history "$CASE" '{"version":2,"last":"Shingeki no Kyojin","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z"},"Shingeki no Kyojin":{"last_cap":1,"progress":"00:00:12","updated":"2026-01-02T00:00:00Z"}}}'
+set_queue "$CASE" "☰  Ver animes empezados" "[jkanime] Sousou no Frieren  ·  Ep. 2  ·  00:00:40  ·  2026-01-01" "✕  Salir"
+cli "$CASE"
+check_eq "inicio menú empezados: exit 0" "0" "$LAST_CODE"
+check_contains "inicio menú empezados: muestra último anime" "$LAST_OUT" "Shingeki no Kyojin"
+check_contains "inicio menú empezados: muestra minuto del último" "$LAST_OUT" "00:00:12"
+check_eq "inicio menú empezados: ordena por actualización" "[jkanime] Shingeki no Kyojin" \
+    "$(awk -F'  ·  ' '/Shingeki no Kyojin|Sousou no Frieren/ {print $1; exit}' "$CASE/fzf.log")"
+check_file_contains "inicio menú empezados: lista Sousou" "$CASE/fzf.log" "[jkanime] Sousou no Frieren  ·  Ep. 2  ·  00:00:40  ·  2026-01-01"
+check_file_contains "inicio menú empezados: lista Shingeki" "$CASE/fzf.log" "[jkanime] Shingeki no Kyojin  ·  Ep. 1  ·  00:00:12  ·  2026-01-02"
+check_file_contains "inicio menú empezados: busca el elegido" "$CASE/curl.log" "GET https://jkanime.net/buscar/Sousou%20no%20Frieren/"
+check_file_contains "inicio menú empezados: retoma progreso" "$CASE/mpv.log" "--start=00:00:40"
+check_file_contains "inicio menú empezados: retoma episodio 2" "$CASE/mpv.log" "Sousou no Frieren - Episodio 2"
+
+CASE=$(make_case startup_no_history)
+set_queue "$CASE" "1  ·  Sousou no Frieren - 1" "✕  Salir"
+printf 'frieren\n' > "$CASE/stdin"
+CLI_STDIN="$CASE/stdin"
+cli "$CASE"
+unset CLI_STDIN
+check_eq "inicio sin historial: exit 0" "0" "$LAST_CODE"
+check_not_contains "inicio sin historial: no pregunta por último anime" "$LAST_OUT" "Último anime"
+check_file_contains "inicio sin historial: busca el nombre ingresado" "$CASE/curl.log" "GET https://jkanime.net/buscar/frieren/"
+
+CASE=$(make_case startup_query)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z"}}}'
+set_queue "$CASE" "1  ·  Sousou no Frieren - 1" "✕  Salir"
+cli "$CASE" "frieren"
+check_eq "inicio búsqueda directa: exit 0" "0" "$LAST_CODE"
+check_not_contains "inicio búsqueda directa: no pregunta por último anime" "$LAST_OUT" "Último anime"
+check_file_contains "inicio búsqueda directa: usa la consulta indicada" "$CASE/curl.log" "GET https://jkanime.net/buscar/frieren/"
+
+CASE=$(make_case list_flag)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z"}}}'
+set_queue "$CASE" "[jkanime] Sousou no Frieren  ·  Ep. 2  ·  00:00:40  ·  2026-01-01" "✕  Salir"
+cli "$CASE" -l
+check_eq "opción -l: exit 0" "0" "$LAST_CODE"
+check_file_contains "opción -l: muestra el historial" "$CASE/fzf.log" "[jkanime] Sousou no Frieren  ·  Ep. 2  ·  00:00:40  ·  2026-01-01"
+check_file_contains "opción -l: busca el anime elegido" "$CASE/curl.log" "GET https://jkanime.net/buscar/Sousou%20no%20Frieren/"
+check_file_contains "opción -l: retoma progreso" "$CASE/mpv.log" "--start=00:00:40"
+check_file_contains "opción -l: retoma episodio 2" "$CASE/mpv.log" "Sousou no Frieren - Episodio 2"
+
+CASE=$(make_case list_flag_empty)
+cli "$CASE" --list
+check_eq "opción --list vacía: exit 0" "0" "$LAST_CODE"
+check_contains "opción --list vacía: avisa" "$LAST_OUT" "No hay animes empezados"
+check_eq "opción --list vacía: no reproduce" "0" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_eq "opción --list vacía: no abre selector" "0" "$(wc -l < "$CASE/fzf.log" | tr -d ' ')"
+
+CASE=$(make_case menu_cross_jkanime)
+write_history "$CASE" '{"version":2,"last":"Frieren: Tras finalizar el viaje","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z","provider":"jkanime"},"Frieren: Tras finalizar el viaje":{"last_cap":10010,"progress":"00:00:38","updated":"2026-01-02T00:00:00Z","provider":"veranime"}}}'
+printf 'PROVIDER=veranime\n' > "$CASE/home/ani-esp/config"
+set_queue "$CASE" "[jkanime] Sousou no Frieren  ·  Ep. 2  ·  00:00:40  ·  2026-01-01" "✕  Salir"
+cli "$CASE" -l
+check_eq "menú cruza proveedor a jkanime: exit 0" "0" "$LAST_CODE"
+check_file_contains "menú cruza proveedor a jkanime: lista veranime" "$CASE/fzf.log" "[veranime] Frieren: Tras finalizar el viaje  ·  T1 E10  ·  00:00:38  ·  2026-01-02"
+check_file_contains "menú cruza proveedor a jkanime: lista jkanime" "$CASE/fzf.log" "[jkanime] Sousou no Frieren  ·  Ep. 2  ·  00:00:40  ·  2026-01-01"
+check_file_contains "menú cruza proveedor a jkanime: cambia a jkanime" "$CASE/curl.log" "GET https://jkanime.net/buscar/Sousou%20no%20Frieren/"
+check_file_not_contains "menú cruza proveedor a jkanime: no usa veranime" "$CASE/curl.log" "https://verani.me/"
+check_file_contains "menú cruza proveedor a jkanime: retoma progreso" "$CASE/mpv.log" "--start=00:00:40"
+check_file_contains "menú cruza proveedor a jkanime: retoma episodio 2" "$CASE/mpv.log" "Sousou no Frieren - Episodio 2"
+
+CASE=$(make_case menu_cross_veranime)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z","provider":"jkanime"},"Frieren: Tras finalizar el viaje":{"last_cap":10010,"progress":"00:00:38","updated":"2026-01-02T00:00:00Z","provider":"veranime"}}}'
+set_queue "$CASE" "[veranime] Frieren: Tras finalizar el viaje  ·  T1 E10  ·  00:00:38  ·  2026-01-02" "✕  Salir"
+cli "$CASE" -l
+check_eq "menú cruza proveedor a veranime: exit 0" "0" "$LAST_CODE"
+check_file_contains "menú cruza proveedor a veranime: cambia a veranime" "$CASE/curl.log" "GET https://verani.me/?s=Frieren%3A%20Tras%20finalizar%20el%20viaje"
+check_file_not_contains "menú cruza proveedor a veranime: no usa jkanime" "$CASE/curl.log" "https://jkanime.net/"
+check_file_contains "menú cruza proveedor a veranime: retoma progreso" "$CASE/mpv.log" "--start=00:00:38"
+check_file_contains "menú cruza proveedor a veranime: retoma T1 E10" "$CASE/mpv.log" "Frieren: Tras finalizar el viaje - T1 E10"
+
+CASE=$(make_case bad_start_progress)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"invalido","updated":"2026-01-01T00:00:00Z","provider":"jkanime"}}}'
+set_queue "$CASE" "✕  Salir"
+cli "$CASE" -c "frieren"
+check_eq "inicio inválido: exit 0" "0" "$LAST_CODE"
+check_file_contains "inicio inválido: usa 00:00:00" "$CASE/mpv.log" "--start=00:00:00"
+check_file_not_contains "inicio inválido: no pasa el valor roto" "$CASE/mpv.log" "--start=invalido"
 
 # ── Fallback si mpv no guarda watch-later ────────────────────
 CASE=$(make_case no_watch_later)
@@ -362,6 +489,7 @@ cli "$CASE" -h
 check_eq "-h: exit 0" "0" "$LAST_CODE"
 check_contains "-h: muestra uso" "$LAST_OUT" "Uso: ani-esp"
 check_contains "-h: muestra opción de proveedor" "$LAST_OUT" "--provider"
+check_contains "-h: muestra opción de animes empezados" "$LAST_OUT" "--list"
 check_contains "-h: muestra variable de compatibilidad" "$LAST_OUT" "ANI_ESP_COMPAT"
 check_true "-h: no crea historial" test ! -e "$CASE/home/ani-esp"
 
@@ -422,11 +550,13 @@ check_eq "veranime: tres reproducciones" "3" "$(wc -l < "$CASE/mpv.log" | tr -d 
 check_file_contains "veranime: usa zilla directo" "$CASE/mpv.log" "https://player.zilla-networks.com/m3u8/abc123"
 check_file_contains "veranime: etiqueta T1 E10" "$CASE/mpv.log" "Frieren: Tras finalizar el viaje - T1 E10"
 check_file_contains "veranime: etiqueta T1 E11" "$CASE/mpv.log" "Frieren: Tras finalizar el viaje - T1 E11"
-check_file_contains "veranime: headers para zilla" "$CASE/mpv.log" "Sec-Fetch-Site: same-origin,Referer: https://player.zilla-networks.com/m3u8/abc123,Accept-Language: es-ES,es;q=0.9"
+check_file_contains "veranime: headers para zilla" "$CASE/mpv.log" "--http-header-fields=Sec-Fetch-Site: same-origin --http-header-fields-append=Referer: https://player.zilla-networks.com/m3u8/abc123 --http-header-fields-append=Accept-Language: es-ES"
+check_file_not_contains "veranime: sin comas que rompan headers" "$CASE/mpv.log" "Accept-Language: es-ES,es;q=0.9"
 check_file_contains "veranime: user-agent en mpv" "$CASE/mpv.log" "--user-agent=Mozilla/5.0"
 check_file_not_contains "veranime: no consulta servidores descartados" "$CASE/curl.log" "bysekoze.com"
 check_eq "veranime: último capítulo compuesto" "10010" "$(history_field "$CASE" '.animes["Frieren: Tras finalizar el viaje"].last_cap')"
 check_eq "veranime: progreso guardado" "00:01:05" "$(history_field "$CASE" '.animes["Frieren: Tras finalizar el viaje"].progress')"
+check_eq "veranime: proveedor guardado" "veranime" "$(history_field "$CASE" '.animes["Frieren: Tras finalizar el viaje"].provider')"
 
 CASE=$(make_case veranime_movie)
 set_queue "$CASE" "⏎  Menú"
@@ -474,6 +604,8 @@ SECOND=$(sed -n '2p' "$CASE/mpv.log")
 check_eq "mpv fallback jkanime: exit 0" "0" "$LAST_CODE"
 check_eq "mpv fallback jkanime: dos intentos" "2" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
 check_not_contains "mpv fallback jkanime: primer intento normal" "$FIRST" "--vo=x11"
+check_contains "mpv fallback jkanime: audio estable en WSL" "$FIRST" "--audio-buffer=2"
+check_contains "mpv fallback jkanime: pulse latency hacks" "$FIRST" "--pulse-latency-hacks=yes"
 check_contains "mpv fallback jkanime: segundo con x11 sin hwdec" "$SECOND" "--vo=x11 --hwdec=no"
 check_contains "mpv fallback jkanime: segundo con software" "$SECOND" "[LIBGL_ALWAYS_SOFTWARE=1]"
 check_contains "mpv fallback jkanime: conserva watch-later" "$SECOND" "--watch-later-directory="
@@ -515,8 +647,9 @@ check_eq "mpv compat forzado: guarda progreso" "00:01:05" "$(history_field "$CAS
 CASE=$(make_case mpv_fallback_fails)
 set_queue "$CASE" "⏎  Menú"
 MPV_FAIL_ALWAYS=1
+MPV_ERROR_MESSAGE="Error de prueba de mpv"
 cli "$CASE" -p veranime "coraline"
-unset MPV_FAIL_ALWAYS
+unset MPV_FAIL_ALWAYS MPV_ERROR_MESSAGE
 FIRST=$(sed -n '1p' "$CASE/mpv.log")
 SECOND=$(sed -n '2p' "$CASE/mpv.log")
 check_eq "mpv fallback agotado: exit 0" "0" "$LAST_CODE"
@@ -526,6 +659,9 @@ check_contains "mpv fallback agotado: reintento con x11" "$SECOND" "--vo=x11 --h
 check_contains "mpv fallback agotado: reintento con software" "$SECOND" "[LIBGL_ALWAYS_SOFTWARE=1]"
 check_contains "mpv fallback agotado: avisa reintento" "$LAST_OUT" "reintentando en modo de compatibilidad"
 check_contains "mpv fallback agotado: avisa segundo fallo" "$LAST_OUT" "también falló en modo de compatibilidad"
+check_contains "mpv fallback agotado: muestra salida de mpv" "$LAST_OUT" "Salida de mpv:"
+check_contains "mpv fallback agotado: muestra error de mpv" "$LAST_OUT" "Error de prueba de mpv"
+check_eq "mpv fallback agotado: no guarda progreso" "null" "$(history_field "$CASE" '.animes["Los mundos de Coraline"] // "null"')"
 
 # ── Resumen ──────────────────────────────────────────────────
 printf '\n%d ok, %d fallos\n' "$PASS" "$FAIL"

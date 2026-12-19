@@ -17,6 +17,7 @@ show_help() {
       -h, --help                Mostrar ayuda
       -v, --version             Mostrar versión
       -c, --continue            Retomar el anime desde su último episodio guardado
+      -l, --list                Ver y retomar los animes empezados del historial
       -p, --provider <nombre>   Usar jkanime o veranime en esta ejecución
           --set-provider <nombre>
                                 Guardar el proveedor predeterminado
@@ -29,6 +30,7 @@ show_help() {
       ani-esp "sousou no frieren"
       ani-esp -c "sousou no frieren"
       ani-esp -c
+      ani-esp -l
       ani-esp -p veranime "frieren"
       ani-esp --set-provider veranime
 

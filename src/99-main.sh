@@ -18,9 +18,32 @@ main() {
     make_work_dir
     init_history
 
-    local query="$CLI_QUERY"
+    local query="$CLI_QUERY" picked provider resume_provider
+    if (( LIST_STARTED )); then
+        if ! has_started_animes; then
+            echo -e "  ${YELLOW}No hay animes empezados en el historial.${NC}"
+            return 0
+        fi
+        picked=$(pick_started_anime) || true
+        if [[ -z "$picked" ]]; then
+            return 0
+        fi
+        IFS=$'\t' read -r provider query <<< "$picked"
+        apply_provider "$provider"
+        CONTINUE=1
+    elif (( CONTINUE == 0 )) && [[ -z "$query" ]]; then
+        if startup_menu; then
+            query="$STARTUP_QUERY"
+            clear_screen
+        fi
+    fi
     if (( CONTINUE )) && [[ -z "$query" ]]; then
         query=$(get_last_anime)
+        resume_provider=$(get_saved_anime_provider "$query")
+        [[ -n "$resume_provider" ]] && apply_provider "$resume_provider"
+    elif (( CONTINUE )) && [[ -n "$query" && -z "$PROVIDER_CLI" ]]; then
+        resume_provider=$(get_saved_anime_provider "$query")
+        [[ -n "$resume_provider" ]] && apply_provider "$resume_provider"
     fi
     while :; do
         if [[ -z "$query" ]]; then
@@ -62,6 +85,9 @@ parse_args() {
                 ;;
             -c|--continue)
                 CONTINUE=1
+                ;;
+            -l|--list)
+                LIST_STARTED=1
                 ;;
             -p|--provider)
                 if (( $# < 2 )) || [[ -z "$2" ]]; then

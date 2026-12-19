@@ -19,6 +19,7 @@ POST	https://jkanime.net/ajax/episodes/3506/	episodes_nosource_p1.json
 GET	https://jkanime.net/novideo-test/1/	episode_nosource.html
 GET	https://mediafire.example/file	mediafire_page.html
 GET	https://verani.me/?s=frieren	verani_search_frieren.html
+GET	https://verani.me/?s=Frieren%3A%20Tras%20finalizar%20el%20viaje	verani_search_frieren.html
 GET	https://verani.me/?s=coraline	verani_search_coraline.html
 GET	https://verani.me/sousou-no-frieren/	verani_anime_frieren.html
 GET	https://verani.me/sousou-no-frieren/capitulo-1-el-final-de-la-aventura/	verani_episode.html

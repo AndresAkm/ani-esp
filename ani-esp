@@ -47,6 +47,8 @@ STREAM_REFERER=""    # Referer necesario para reproducir el stream
 POSITION="00:00:00"  # última posición reproducida (HH:MM:SS)
 PROVIDER_CLI=""      # -p/--provider recibido por argumento
 SET_PROVIDER=""      # --set-provider recibido por argumento
+LIST_STARTED=0       # -l/--list: abrir menú de animes empezados
+STARTUP_QUERY=""     # anime elegido en el menú de inicio
 
 # ══════════════════════════════════════════════════════════════
 # Módulo: src/10-output.sh
@@ -175,6 +177,14 @@ read_saved_provider() {
         | tr -d '\r' || true
 }
 
+apply_provider() {
+    local provider="${1:-}"
+    provider_valid "$provider" || return 1
+    PROVIDER="$provider"
+    PROVIDER_NAME=$(provider_display_name "$PROVIDER")
+    BASE_URL=$(provider_base_url "$PROVIDER")
+}
+
 resolve_provider() {
     local saved=""
     if [[ -n "${PROVIDER_CLI:-}" ]]; then
@@ -192,8 +202,7 @@ resolve_provider() {
             PROVIDER="jkanime"
         fi
     fi
-    PROVIDER_NAME=$(provider_display_name "$PROVIDER")
-    BASE_URL=$(provider_base_url "$PROVIDER")
+    apply_provider "$PROVIDER"
 }
 
 set_provider_config() {
@@ -333,12 +342,134 @@ get_last_anime() {
     jq -r '.last // ""' "$HISTORY_FILE" 2>/dev/null
 }
 
+started_animes_tsv() {
+    jq -r '
+        def anime_provider:
+            if (.value.provider == "jkanime" or .value.provider == "veranime") then .value.provider
+            elif ((.value.last_cap // 0) >= 10000) then "veranime"
+            else "jkanime" end;
+        (.animes // {}) | to_entries
+        | map(select(.value | type == "object"))
+        | map(select((.value.last_cap // 0) > 0 or (.value.progress // "00:00:00") != "00:00:00"))
+        | sort_by(.value.updated // "")
+        | reverse
+        | .[]
+        | [(anime_provider), .key, (.value.last_cap // 0), (.value.progress // "00:00:00"), ((.value.updated // "") | split("T")[0])] | @tsv
+    ' "$HISTORY_FILE" 2>/dev/null
+}
+
+has_started_animes() {
+    [[ -n "$(started_animes_tsv)" ]]
+}
+
+get_saved_anime_provider() {
+    jq -r --arg anime "$1" '
+        (.animes[$anime] // {}) as $a
+        | if ($a.provider == "jkanime" or $a.provider == "veranime") then $a.provider
+          elif (($a.last_cap // 0) >= 10000) then "veranime"
+          elif (($a.last_cap // 0) > 0 or ($a.progress // "00:00:00") != "00:00:00") then "jkanime"
+          else "" end
+    ' "$HISTORY_FILE" 2>/dev/null
+}
+
+history_episode_display() {
+    local cap="${1:-0}"
+    if [[ "$cap" =~ ^[1-9][0-9]{4}$ ]]; then
+        printf 'T%d E%d' "$((10#$cap / 10000))" "$((10#$cap % 10000))"
+    else
+        printf 'Ep. %s' "$cap"
+    fi
+}
+
+started_anime_line() {
+    local provider="$1" title="$2" cap="$3" progress="$4" updated="$5" line
+    line="$(history_episode_display "$cap")  ·  ${progress}"
+    [[ -n "$updated" ]] && line+="  ·  ${updated}"
+    printf '[%s] %s  ·  %s' "$provider" "$title" "$line"
+}
+
+pick_started_anime() {
+    local entries count header selected provider title cap progress updated line
+    entries=$(started_animes_tsv)
+    [[ -n "$entries" ]] || return 1
+
+    count=$(printf '%s\n' "$entries" | wc -l | tr -d ' ')
+    header="  ${count} en el historial  |  Elige uno para continuar (Esc para volver)"
+    selected=$(
+        while IFS=$'\t' read -r provider title cap progress updated; do
+            [[ -n "$title" ]] || continue
+            started_anime_line "$provider" "$title" "$cap" "$progress" "$updated"
+            echo
+        done <<< "$entries" | picker "Animes empezados: " "$header" "~30"
+    ) || true
+    [[ -n "$selected" ]] || return 1
+
+    while IFS=$'\t' read -r provider title cap progress updated; do
+        [[ -n "$title" ]] || continue
+        line=$(started_anime_line "$provider" "$title" "$cap" "$progress" "$updated")
+        if [[ "$line" == "$selected" ]]; then
+            printf '%s\t%s' "$provider" "$title"
+            return 0
+        fi
+    done <<< "$entries"
+    return 1
+}
+
+startup_menu() {
+    local anime progress anime_provider opcion picked provider elegido
+    has_started_animes || return 1
+
+    anime=$(get_last_anime)
+    if [[ -n "$anime" ]] && jq -e --arg anime "$anime" '.animes[$anime] != null' "$HISTORY_FILE" > /dev/null 2>&1; then
+        progress=$(get_progress "$anime")
+        anime_provider=$(get_saved_anime_provider "$anime")
+        clear_screen
+        banner "Último anime: ${GREEN}${anime}${NC}" \
+            "Proveedor: ${YELLOW}${anime_provider:--}${NC}" \
+            "Minuto en que lo dejaste: ${YELLOW}${progress}${NC}"
+    else
+        anime=""
+        anime_provider=""
+        clear_screen
+    fi
+
+    local -a opciones=()
+    [[ -n "$anime" ]] && opciones+=("▶  Continuar el último anime")
+    opciones+=("☰  Ver animes empezados" "🔍  Buscar otro anime")
+
+    while :; do
+        opcion=$(printf '%s\n' "${opciones[@]}" | picker "¿Qué quieres hacer? " "" "10") || true
+        case "${opcion:-}" in
+            *"Continuar el último anime")
+                [[ -n "$anime_provider" ]] && apply_provider "$anime_provider"
+                CONTINUE=1
+                STARTUP_QUERY="$anime"
+                return 0
+                ;;
+            *"Ver animes empezados")
+                picked=$(pick_started_anime) || true
+                if [[ -n "$picked" ]]; then
+                    IFS=$'\t' read -r provider elegido <<< "$picked"
+                    apply_provider "$provider"
+                    CONTINUE=1
+                    STARTUP_QUERY="$elegido"
+                    return 0
+                fi
+                ;;
+            *"Buscar otro anime"|"")
+                return 1
+                ;;
+        esac
+    done
+}
+
 save_history() {
-    local anime="$1" cap="$2" progress="$3" tmp updated
+    local anime="$1" cap="$2" progress="$3" tmp updated provider="${PROVIDER:-}"
     tmp="$WORK_DIR/history.json"
     updated=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%s)
     if jq --arg anime "$anime" --argjson cap "$cap" --arg progress "$progress" --arg updated "$updated" \
-        '.version = 2 | .last = $anime | .animes[$anime] = {last_cap: $cap, progress: $progress, updated: $updated}' \
+        --arg provider "$provider" \
+        '.version = 2 | .last = $anime | .animes[$anime] = {last_cap: $cap, progress: $progress, updated: $updated, provider: $provider}' \
         "$HISTORY_FILE" > "$tmp" 2>/dev/null; then
         mv "$tmp" "$HISTORY_FILE"
     fi
@@ -367,6 +498,7 @@ show_help() {
       -h, --help                Mostrar ayuda
       -v, --version             Mostrar versión
       -c, --continue            Retomar el anime desde su último episodio guardado
+      -l, --list                Ver y retomar los animes empezados del historial
       -p, --provider <nombre>   Usar jkanime o veranime en esta ejecución
           --set-provider <nombre>
                                 Guardar el proveedor predeterminado
@@ -379,6 +511,7 @@ show_help() {
       ani-esp "sousou no frieren"
       ani-esp -c "sousou no frieren"
       ani-esp -c
+      ani-esp -l
       ani-esp -p veranime "frieren"
       ani-esp --set-provider veranime
 
@@ -1096,58 +1229,126 @@ compat_mode_requested() {
     esac
 }
 
+play_media_termux() {
+    local stream="$1" packages=""
+
+    if command -v pm > /dev/null 2>&1 && command -v am > /dev/null 2>&1; then
+        packages=$(pm list packages 2>/dev/null) || packages=""
+        if [[ $'\n'"${packages}"$'\n' == *$'\npackage:org.videolan.vlc\n'* ]]; then
+            if am start -a android.intent.action.VIEW -d "$stream" -p org.videolan.vlc > /dev/null 2>&1; then
+                return 0
+            fi
+        fi
+    fi
+
+    if command -v termux-open-url > /dev/null 2>&1 && termux-open-url "$stream" > /dev/null 2>&1; then
+        return 0
+    fi
+
+    if command -v am > /dev/null 2>&1 && am start -a android.intent.action.VIEW -d "$stream" > /dev/null 2>&1; then
+        return 0
+    fi
+
+    warn "No se pudo abrir el video en el reproductor del sistema."
+    return 1
+}
+
+prepare_watch_later_dir() {
+    local dir="$1"
+    rm -rf "$dir" && mkdir -p "$dir"
+}
+
+run_mpv_attempt() {
+    local compat="$1" log="$2"
+    shift 2
+    if [[ "$compat" == 1 ]]; then
+        LIBGL_ALWAYS_SOFTWARE=1 mpv "$@" > "$log" 2>&1
+    else
+        mpv "$@" > "$log" 2>&1
+    fi
+}
+
+show_mpv_log() {
+    local log="$1" line
+    [[ -s "$log" ]] || return 0
+    warn "Salida de mpv:"
+    while IFS= read -r line; do
+        warn "  $line"
+    done < <(tail -n 8 "$log" 2>/dev/null)
+}
+
 # play_media <stream> <etiqueta> <inicio>: fija POSITION.
 play_media() {
-    local stream="$1" label="$2" start="${3:-00:00:00}"
+    local stream="$1" label="${2:-Video}" start="${3:-00:00:00}"
     local wl_dir="$WORK_DIR/watch_later"
 
+    [[ "$start" =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] || start="00:00:00"
+    POSITION="$start"
+
+    if [[ -z "$stream" ]]; then
+        warn "No se recibió una URL de video válida."
+        return 1
+    fi
+
     if [[ "$ENVIRONMENT" == termux ]]; then
-        if pm list packages 2>/dev/null | grep -q 'org.videolan.vlc'; then
-            am start -a android.intent.action.VIEW -d "$stream" \
-                -n org.videolan.vlc/org.videolan.vlc.gui.video.VideoPlayerActivity > /dev/null 2>&1
-        else
-            termux-open-url "$stream"
-        fi
+        play_media_termux "$stream" || true
         POSITION="00:00:00"
         return 0
     fi
 
     if ! command -v mpv > /dev/null 2>&1; then
         warn "mpv no está instalado."
-        POSITION="00:00:00"
-        return 0
+        return 1
     fi
 
-    rm -rf "$wl_dir"
-    mkdir -p "$wl_dir"
+    if ! prepare_watch_later_dir "$wl_dir"; then
+        warn "No se pudo preparar el directorio de posición de mpv."
+        return 1
+    fi
 
-    local args=(
+    local -a args=(
         --save-position-on-quit
         "--watch-later-directory=$wl_dir"
         "--start=$start"
-        --msg-level=ffmpeg=no
+        --msg-level=ffmpeg=warn
         "--force-media-title=$label"
     )
+    if [[ "$ENVIRONMENT" == wsl ]]; then
+        args+=(--pulse-latency-hacks=yes)
+        args+=(--audio-buffer=2)
+    fi
     if [[ "$PROVIDER" == veranime ]]; then
         args+=(--user-agent="$USER_AGENT")
-        args+=(--http-header-fields="Sec-Fetch-Site: same-origin,Referer: ${STREAM_REFERER},Accept-Language: es-ES,es;q=0.9")
+        args+=(--http-header-fields="Sec-Fetch-Site: same-origin")
+        if [[ -n "$STREAM_REFERER" ]]; then
+            args+=(--http-header-fields-append="Referer: ${STREAM_REFERER//,/%2C}")
+        fi
+        args+=(--http-header-fields-append="Accept-Language: es-ES")
     fi
 
+    local normal_log="$WORK_DIR/mpv-normal.log"
+    local compat_log="$WORK_DIR/mpv-compat.log"
+
+    local ok=1
     if compat_mode_requested; then
         warn "Se activó el modo de compatibilidad de mpv (--vo=x11 --hwdec=no, LIBGL_ALWAYS_SOFTWARE=1)."
-        if ! LIBGL_ALWAYS_SOFTWARE=1 mpv "${args[@]}" --vo=x11 --hwdec=no "$stream" > /dev/null; then
+        if ! run_mpv_attempt 1 "$compat_log" "${args[@]}" --vo=x11 --hwdec=no -- "$stream"; then
             warn "mpv también falló en modo de compatibilidad."
+            show_mpv_log "$compat_log"
+            ok=0
         fi
-    elif ! mpv "${args[@]}" "$stream" > /dev/null; then
+    elif ! run_mpv_attempt 0 "$normal_log" "${args[@]}" -- "$stream"; then
         warn "mpv falló; reintentando en modo de compatibilidad (--vo=x11 --hwdec=no, LIBGL_ALWAYS_SOFTWARE=1)."
-        rm -rf "$wl_dir"
-        mkdir -p "$wl_dir"
-        if ! LIBGL_ALWAYS_SOFTWARE=1 mpv "${args[@]}" --vo=x11 --hwdec=no "$stream" > /dev/null; then
+        prepare_watch_later_dir "$wl_dir" || true
+        if ! run_mpv_attempt 1 "$compat_log" "${args[@]}" --vo=x11 --hwdec=no -- "$stream"; then
             warn "mpv también falló en modo de compatibilidad."
+            show_mpv_log "$compat_log"
+            ok=0
         fi
     fi
 
     POSITION=$(watch_later_position "$wl_dir") || POSITION="$start"
+    (( ok )) || return 1
 }
 
 # ══════════════════════════════════════════════════════════════
@@ -1226,9 +1427,12 @@ watch_anime() {
         if resolve_stream "$ep_url"; then
             show_info "$titulo" "$etiqueta" "$SOURCE_NAME"
             echo -e "${CYAN}  Reproduciendo con mpv...${NC}"
-            play_media "$STREAM_URL" "$titulo - $etiqueta" "$progress"
-            progress="$POSITION"
-            save_history "$titulo" "$ep" "$progress"
+            if play_media "$STREAM_URL" "$titulo - $etiqueta" "$progress"; then
+                progress="$POSITION"
+                save_history "$titulo" "$ep" "$progress"
+            else
+                warn "No se guardó el progreso: no se pudo reproducir."
+            fi
         else
             echo -e "${RED}  No se pudo obtener un enlace de video para este episodio.${NC}"
         fi
@@ -1312,9 +1516,32 @@ main() {
     make_work_dir
     init_history
 
-    local query="$CLI_QUERY"
+    local query="$CLI_QUERY" picked provider resume_provider
+    if (( LIST_STARTED )); then
+        if ! has_started_animes; then
+            echo -e "  ${YELLOW}No hay animes empezados en el historial.${NC}"
+            return 0
+        fi
+        picked=$(pick_started_anime) || true
+        if [[ -z "$picked" ]]; then
+            return 0
+        fi
+        IFS=$'\t' read -r provider query <<< "$picked"
+        apply_provider "$provider"
+        CONTINUE=1
+    elif (( CONTINUE == 0 )) && [[ -z "$query" ]]; then
+        if startup_menu; then
+            query="$STARTUP_QUERY"
+            clear_screen
+        fi
+    fi
     if (( CONTINUE )) && [[ -z "$query" ]]; then
         query=$(get_last_anime)
+        resume_provider=$(get_saved_anime_provider "$query")
+        [[ -n "$resume_provider" ]] && apply_provider "$resume_provider"
+    elif (( CONTINUE )) && [[ -n "$query" && -z "$PROVIDER_CLI" ]]; then
+        resume_provider=$(get_saved_anime_provider "$query")
+        [[ -n "$resume_provider" ]] && apply_provider "$resume_provider"
     fi
     while :; do
         if [[ -z "$query" ]]; then
@@ -1356,6 +1583,9 @@ parse_args() {
                 ;;
             -c|--continue)
                 CONTINUE=1
+                ;;
+            -l|--list)
+                LIST_STARTED=1
                 ;;
             -p|--provider)
                 if (( $# < 2 )) || [[ -z "$2" ]]; then

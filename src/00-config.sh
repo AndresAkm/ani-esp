@@ -35,3 +35,5 @@ STREAM_REFERER=""    # Referer necesario para reproducir el stream
 POSITION="00:00:00"  # última posición reproducida (HH:MM:SS)
 PROVIDER_CLI=""      # -p/--provider recibido por argumento
 SET_PROVIDER=""      # --set-provider recibido por argumento
+LIST_STARTED=0       # -l/--list: abrir menú de animes empezados
+STARTUP_QUERY=""     # anime elegido en el menú de inicio

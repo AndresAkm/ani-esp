@@ -48,10 +48,11 @@ sudo chmod +x /usr/local/bin/ani-esp
 ## Uso
 
 ```bash
-ani-esp                          # buscar anime (interactivo)
+ani-esp                          # pregunta si continuar el último anime o buscar otro
 ani-esp "nombre anime"           # búsqueda directa
 ani-esp -c "nombre anime"        # retomar desde el último episodio guardado
 ani-esp -c                       # retomar el último anime del historial
+ani-esp -l                       # abrir menú de animes empezados
 ani-esp -p veranime "frieren"    # usar verani.me solo en esta ejecución
 ani-esp --set-provider veranime  # guardar veranime como proveedor predeterminado
 ani-esp -h                       # ayuda
@@ -90,13 +91,19 @@ ANI_ESP_COMPAT=1 ani-esp "frieren"
 
 También se aceptan los valores `true`, `yes` y `on`.
 
+En WSL se añaden además `--pulse-latency-hacks=yes` y `--audio-buffer=2` para
+mitigar un bug conocido de WSLg por el que `mpv` se congela al pausar el video
+unos segundos y luego reanudar el audio (microsoft/wslg#1315). Si aun así se
+congela, prueba con `ANI_ESP_COMPAT=1`.
+
 ## Flujo de uso
 
-1. Ejecutas `ani-esp`
-2. Escribes el nombre del anime → busca en el proveedor activo y muestra las coincidencias
-3. Seleccionas el anime → eliges episodio (con `-c` se salta este paso; sin nombre usa el último anime del historial)
-4. Panel de info (episodio, proveedor) → mpv reproduce desde el minuto guardado
-5. Al terminar, menú interactivo: siguiente, repetir, anterior, episodios, salir, menú
+1. Ejecutas `ani-esp`: si hay historial, muestra el último anime y el minuto guardado con un menú para continuarlo, abrir los animes empezados o buscar otro anime
+2. Al abrir los animes empezados (también con `ani-esp -l`) eliges uno de la lista; se muestra su proveedor, episodio, minuto y última actualización, y al seleccionarlo se usa automáticamente el proveedor con el que se guardó
+3. Si eliges buscar otro, escribes el nombre del anime → busca en el proveedor activo y muestra las coincidencias
+4. Seleccionas el anime → eliges episodio (con `-c` se salta este paso; sin nombre usa el último anime del historial)
+5. Panel de info (episodio, proveedor) → mpv reproduce desde el minuto guardado
+6. Al terminar, menú interactivo: siguiente, repetir, anterior, episodios, salir, menú
 
 El selector de episodios usa el listado real del sitio (con títulos y paginado). Si al
 retomar con `-c` el episodio guardado ya no existe, se avisa y se abre el selector.
@@ -113,13 +120,25 @@ Se guarda en `~/ani-esp/history.json` después de cada reproducción:
     "Sousou no Frieren": {
       "last_cap": 28,
       "progress": "00:00:03",
-      "updated": "2026-01-01T00:00:00Z"
+      "updated": "2026-01-01T00:00:00Z",
+      "provider": "jkanime"
     }
   }
 }
 ```
 
-- `last` guarda el último anime reproducido para que `ani-esp -c` funcione sin argumento.
+El historial guarda todos los animes reproducidos, no solo el último: `.animes`
+conserva `last_cap`, `progress`, `updated` y `provider` de cada uno. `.last` apunta
+al más reciente para el aviso de inicio y `ani-esp -c` sin argumento.
+
+Si `mpv` no logra reproducir (falla en ambos intentos), no se guarda el progreso
+para no sobreescribir el minuto que ya tenías guardado.
+
+El menú de animes empezados es único y muestra todos los proveedores con su
+etiqueta (`[jkanime]`, `[veranime]`); al elegir uno se cambia al proveedor guardado
+solo para esa reproducción. Las entradas antiguas sin `provider` se deducen por la
+clave del episodio y se actualizan al volver a reproducirlas.
+
 - Los historiales planos del formato anterior (`{"Anime": {...}}`) se convierten solos.
 - Si el JSON está dañado, se respalda como `history.json.bak` y se empieza uno nuevo.
 

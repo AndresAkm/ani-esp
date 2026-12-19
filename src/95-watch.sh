@@ -70,9 +70,12 @@ watch_anime() {
         if resolve_stream "$ep_url"; then
             show_info "$titulo" "$etiqueta" "$SOURCE_NAME"
             echo -e "${CYAN}  Reproduciendo con mpv...${NC}"
-            play_media "$STREAM_URL" "$titulo - $etiqueta" "$progress"
-            progress="$POSITION"
-            save_history "$titulo" "$ep" "$progress"
+            if play_media "$STREAM_URL" "$titulo - $etiqueta" "$progress"; then
+                progress="$POSITION"
+                save_history "$titulo" "$ep" "$progress"
+            else
+                warn "No se guardó el progreso: no se pudo reproducir."
+            fi
         else
             echo -e "${RED}  No se pudo obtener un enlace de video para este episodio.${NC}"
         fi

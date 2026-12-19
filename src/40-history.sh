@@ -119,12 +119,134 @@ get_last_anime() {
     jq -r '.last // ""' "$HISTORY_FILE" 2>/dev/null
 }
 
+started_animes_tsv() {
+    jq -r '
+        def anime_provider:
+            if (.value.provider == "jkanime" or .value.provider == "veranime") then .value.provider
+            elif ((.value.last_cap // 0) >= 10000) then "veranime"
+            else "jkanime" end;
+        (.animes // {}) | to_entries
+        | map(select(.value | type == "object"))
+        | map(select((.value.last_cap // 0) > 0 or (.value.progress // "00:00:00") != "00:00:00"))
+        | sort_by(.value.updated // "")
+        | reverse
+        | .[]
+        | [(anime_provider), .key, (.value.last_cap // 0), (.value.progress // "00:00:00"), ((.value.updated // "") | split("T")[0])] | @tsv
+    ' "$HISTORY_FILE" 2>/dev/null
+}
+
+has_started_animes() {
+    [[ -n "$(started_animes_tsv)" ]]
+}
+
+get_saved_anime_provider() {
+    jq -r --arg anime "$1" '
+        (.animes[$anime] // {}) as $a
+        | if ($a.provider == "jkanime" or $a.provider == "veranime") then $a.provider
+          elif (($a.last_cap // 0) >= 10000) then "veranime"
+          elif (($a.last_cap // 0) > 0 or ($a.progress // "00:00:00") != "00:00:00") then "jkanime"
+          else "" end
+    ' "$HISTORY_FILE" 2>/dev/null
+}
+
+history_episode_display() {
+    local cap="${1:-0}"
+    if [[ "$cap" =~ ^[1-9][0-9]{4}$ ]]; then
+        printf 'T%d E%d' "$((10#$cap / 10000))" "$((10#$cap % 10000))"
+    else
+        printf 'Ep. %s' "$cap"
+    fi
+}
+
+started_anime_line() {
+    local provider="$1" title="$2" cap="$3" progress="$4" updated="$5" line
+    line="$(history_episode_display "$cap")  ·  ${progress}"
+    [[ -n "$updated" ]] && line+="  ·  ${updated}"
+    printf '[%s] %s  ·  %s' "$provider" "$title" "$line"
+}
+
+pick_started_anime() {
+    local entries count header selected provider title cap progress updated line
+    entries=$(started_animes_tsv)
+    [[ -n "$entries" ]] || return 1
+
+    count=$(printf '%s\n' "$entries" | wc -l | tr -d ' ')
+    header="  ${count} en el historial  |  Elige uno para continuar (Esc para volver)"
+    selected=$(
+        while IFS=$'\t' read -r provider title cap progress updated; do
+            [[ -n "$title" ]] || continue
+            started_anime_line "$provider" "$title" "$cap" "$progress" "$updated"
+            echo
+        done <<< "$entries" | picker "Animes empezados: " "$header" "~30"
+    ) || true
+    [[ -n "$selected" ]] || return 1
+
+    while IFS=$'\t' read -r provider title cap progress updated; do
+        [[ -n "$title" ]] || continue
+        line=$(started_anime_line "$provider" "$title" "$cap" "$progress" "$updated")
+        if [[ "$line" == "$selected" ]]; then
+            printf '%s\t%s' "$provider" "$title"
+            return 0
+        fi
+    done <<< "$entries"
+    return 1
+}
+
+startup_menu() {
+    local anime progress anime_provider opcion picked provider elegido
+    has_started_animes || return 1
+
+    anime=$(get_last_anime)
+    if [[ -n "$anime" ]] && jq -e --arg anime "$anime" '.animes[$anime] != null' "$HISTORY_FILE" > /dev/null 2>&1; then
+        progress=$(get_progress "$anime")
+        anime_provider=$(get_saved_anime_provider "$anime")
+        clear_screen
+        banner "Último anime: ${GREEN}${anime}${NC}" \
+            "Proveedor: ${YELLOW}${anime_provider:--}${NC}" \
+            "Minuto en que lo dejaste: ${YELLOW}${progress}${NC}"
+    else
+        anime=""
+        anime_provider=""
+        clear_screen
+    fi
+
+    local -a opciones=()
+    [[ -n "$anime" ]] && opciones+=("▶  Continuar el último anime")
+    opciones+=("☰  Ver animes empezados" "🔍  Buscar otro anime")
+
+    while :; do
+        opcion=$(printf '%s\n' "${opciones[@]}" | picker "¿Qué quieres hacer? " "" "10") || true
+        case "${opcion:-}" in
+            *"Continuar el último anime")
+                [[ -n "$anime_provider" ]] && apply_provider "$anime_provider"
+                CONTINUE=1
+                STARTUP_QUERY="$anime"
+                return 0
+                ;;
+            *"Ver animes empezados")
+                picked=$(pick_started_anime) || true
+                if [[ -n "$picked" ]]; then
+                    IFS=$'\t' read -r provider elegido <<< "$picked"
+                    apply_provider "$provider"
+                    CONTINUE=1
+                    STARTUP_QUERY="$elegido"
+                    return 0
+                fi
+                ;;
+            *"Buscar otro anime"|"")
+                return 1
+                ;;
+        esac
+    done
+}
+
 save_history() {
-    local anime="$1" cap="$2" progress="$3" tmp updated
+    local anime="$1" cap="$2" progress="$3" tmp updated provider="${PROVIDER:-}"
     tmp="$WORK_DIR/history.json"
     updated=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%s)
     if jq --arg anime "$anime" --argjson cap "$cap" --arg progress "$progress" --arg updated "$updated" \
-        '.version = 2 | .last = $anime | .animes[$anime] = {last_cap: $cap, progress: $progress, updated: $updated}' \
+        --arg provider "$provider" \
+        '.version = 2 | .last = $anime | .animes[$anime] = {last_cap: $cap, progress: $progress, updated: $updated, provider: $provider}' \
         "$HISTORY_FILE" > "$tmp" 2>/dev/null; then
         mv "$tmp" "$HISTORY_FILE"
     fi

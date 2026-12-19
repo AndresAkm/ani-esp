@@ -30,6 +30,14 @@ read_saved_provider() {
         | tr -d '\r' || true
 }
 
+apply_provider() {
+    local provider="${1:-}"
+    provider_valid "$provider" || return 1
+    PROVIDER="$provider"
+    PROVIDER_NAME=$(provider_display_name "$PROVIDER")
+    BASE_URL=$(provider_base_url "$PROVIDER")
+}
+
 resolve_provider() {
     local saved=""
     if [[ -n "${PROVIDER_CLI:-}" ]]; then
@@ -47,8 +55,7 @@ resolve_provider() {
             PROVIDER="jkanime"
         fi
     fi
-    PROVIDER_NAME=$(provider_display_name "$PROVIDER")
-    BASE_URL=$(provider_base_url "$PROVIDER")
+    apply_provider "$PROVIDER"
 }
 
 set_provider_config() {
