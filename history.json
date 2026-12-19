@@ -1,10 +1,16 @@
 {
-  "Sousou no Frieren": {
-    "last_cap": 28,
-    "progress": "00:00:03"
-  },
-  "Shingeki no Kyojin": {
-    "last_cap": 1,
-    "progress": "00:00:12"
+  "version": 2,
+  "last": "Sousou no Frieren",
+  "animes": {
+    "Sousou no Frieren": {
+      "last_cap": 28,
+      "progress": "00:00:03",
+      "updated": "2026-01-01T00:00:00Z"
+    },
+    "Shingeki no Kyojin": {
+      "last_cap": 1,
+      "progress": "00:00:12",
+      "updated": "2026-01-01T00:00:00Z"
+    }
   }
 }

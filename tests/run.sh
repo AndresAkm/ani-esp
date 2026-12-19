@@ -1,0 +1,345 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+TESTS="$ROOT/tests"
+FIXTURES="$TESTS/fixtures"
+STUBS="$TESTS/bin"
+SCRIPT="$ROOT/ani-esp"
+
+PASS=0
+FAIL=0
+
+TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/ani-esp-tests.XXXXXX")
+trap 'rm -rf "$TMP_ROOT"' EXIT
+
+TMPBIN="$TMP_ROOT/bin"
+mkdir -p "$TMPBIN"
+cp "$STUBS/curl" "$STUBS/fzf" "$STUBS/mpv" "$TMPBIN/"
+chmod +x "$TMPBIN/curl" "$TMPBIN/fzf" "$TMPBIN/mpv"
+
+LAST_OUT=""
+LAST_CODE=0
+
+pass() { PASS=$((PASS + 1)); printf 'ok - %s\n' "$1"; }
+fail() {
+    FAIL=$((FAIL + 1))
+    printf 'not ok - %s\n' "$1"
+    [[ -n "${2:-}" ]] && printf '  %s\n' "$2"
+}
+
+check_eq() {
+    local desc="$1" expected="$2" actual="$3"
+    if [[ "$expected" == "$actual" ]]; then
+        pass "$desc"
+    else
+        fail "$desc" "esperado [$expected], obtenido [$actual]"
+    fi
+}
+
+check_contains() {
+    local desc="$1" text="$2" needle="$3"
+    if [[ "$text" == *"$needle"* ]]; then
+        pass "$desc"
+    else
+        fail "$desc" "falta [$needle]"
+    fi
+}
+
+check_not_contains() {
+    local desc="$1" text="$2" needle="$3"
+    if [[ "$text" != *"$needle"* ]]; then
+        pass "$desc"
+    else
+        fail "$desc" "no esperaba [$needle]"
+    fi
+}
+
+check_true() {
+    local desc="$1"
+    shift
+    if "$@"; then
+        pass "$desc"
+    else
+        fail "$desc"
+    fi
+}
+
+check_file_contains() {
+    local desc="$1" file="$2" needle="$3"
+    if [[ -f "$file" ]] && grep -qF -- "$needle" "$file"; then
+        pass "$desc"
+    else
+        fail "$desc" "falta [$needle] en $file"
+    fi
+}
+
+check_file_not_contains() {
+    local desc="$1" file="$2" needle="$3"
+    if [[ -f "$file" ]] && grep -qF -- "$needle" "$file"; then
+        fail "$desc" "no esperaba [$needle] en $file"
+    else
+        pass "$desc"
+    fi
+}
+
+make_case() {
+    local name="$1"
+    local dir="$TMP_ROOT/$name"
+    mkdir -p "$dir/home"
+    : > "$dir/queue"
+    : > "$dir/curl.log"
+    : > "$dir/mpv.log"
+    printf '%s' "$dir"
+}
+
+set_queue() {
+    local dir="$1"
+    shift
+    printf '%s\n' "$@" > "$dir/queue"
+}
+
+write_history() {
+    local dir="$1" json="$2"
+    mkdir -p "$dir/home/ani-esp"
+    printf '%s\n' "$json" > "$dir/home/ani-esp/history.json"
+}
+
+run_cli() {
+    local case_dir="$1"
+    shift
+    (
+        export HOME="$case_dir/home"
+        export PATH="$TMPBIN:$PATH"
+        export FIXTURE_DIR="$FIXTURES"
+        export FZF_QUEUE="$case_dir/queue"
+        export CURL_LOG="$case_dir/curl.log"
+        export MPV_LOG="$case_dir/mpv.log"
+        export MPV_END_POSITION="${MPV_END_POSITION:-65.4}"
+        export MPV_NO_SAVE="${MPV_NO_SAVE:-0}"
+        if [[ -n "${CLI_STDIN:-}" ]]; then
+            exec < "$CLI_STDIN"
+        else
+            exec < /dev/null
+        fi
+        cd "$ROOT" || exit 1
+        bash "$SCRIPT" "$@"
+    )
+}
+
+cli() {
+    local case_dir="$1"
+    shift
+    LAST_OUT=$(run_cli "$case_dir" "$@" 2>&1)
+    LAST_CODE=$?
+}
+
+unit_value() {
+    FIXTURE_DIR="$FIXTURES" bash -c '
+        set +e
+        source "$1" > /dev/null 2>&1
+        set +u +o pipefail
+        WORK_DIR="$2"
+        mkdir -p "$WORK_DIR"
+        eval "$3"
+    ' _ "$SCRIPT" "$TMP_ROOT/unit" "$1"
+}
+
+history_field() {
+    local dir="$1" expr="$2"
+    jq -r "$expr" "$dir/home/ani-esp/history.json" 2>/dev/null
+}
+
+# ── Sintaxis y unidades ──────────────────────────────────────
+if bash -n "$SCRIPT"; then
+    pass "sintaxis del script"
+else
+    fail "sintaxis del script"
+fi
+
+if bash "$ROOT/scripts/build.sh" --check > /dev/null 2>&1; then
+    pass "ani-esp sincronizado con src/"
+else
+    fail "ani-esp sincronizado con src/" "ejecuta: bash scripts/build.sh"
+fi
+
+check_eq "seconds_to_hms trunca decimales" "00:02:03" "$(unit_value 'seconds_to_hms "123.456"')"
+check_eq "seconds_to_hms entrada inválida" "00:00:00" "$(unit_value 'seconds_to_hms "abc"')"
+check_eq "url_encode codifica espacios" "sousou%20no%20frieren" "$(unit_value 'url_encode "sousou no frieren"')"
+check_eq "extract_video_url directo" "https://cdn.example/um.mp4" \
+    "$(unit_value 'extract_video_url "$FIXTURE_DIR/player_um.html"')"
+check_eq "extract_video_url atob" "https://cdn.example/tengu.mp4" \
+    "$(unit_value 'extract_video_url "$FIXTURE_DIR/player_atob.html"')"
+check_eq "player_candidates prefiere um" "https://jkanime.net/jkplayer/um?e=u" \
+    "$(unit_value 'player_candidates "$FIXTURE_DIR/episode_frieren.html" | sed -n 1p')"
+check_eq "player_candidates segundo es tengu" "https://jkanime.net/jkplayer/tengu?e=t" \
+    "$(unit_value 'player_candidates "$FIXTURE_DIR/episode_frieren.html" | sed -n 2p')"
+
+# ── Flujo completo ───────────────────────────────────────────
+CASE=$(make_case flujo)
+set_queue "$CASE" \
+    "1  ·  Sousou no Frieren - 1" \
+    "▶  Siguiente" \
+    "☰  Episodios" \
+    "3  ·  Sousou no Frieren - 3" \
+    "↺  Repetir" \
+    "◀  Anterior" \
+    "⏎  Menú"
+
+cli "$CASE" "frieren"
+check_eq "flujo: exit 0" "0" "$LAST_CODE"
+check_contains "flujo: muestra reproducción" "$LAST_OUT" "Reproduciendo"
+check_eq "flujo: mpv invocado 5 veces" "5" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_file_contains "flujo: usa el reproductor preferido" "$CASE/mpv.log" "https://cdn.example/um.mp4"
+check_file_contains "flujo: etiqueta del episodio" "$CASE/mpv.log" "Sousou no Frieren - Episodio 1"
+check_file_contains "flujo: resuelve paginado (episodio 3)" "$CASE/curl.log" "https://jkanime.net/sousou-no-frieren/3/"
+check_eq "flujo: historial v2" "2" "$(history_field "$CASE" '.version')"
+check_eq "flujo: último anime" "Sousou no Frieren" "$(history_field "$CASE" '.last')"
+check_eq "flujo: último capítulo" "2" "$(history_field "$CASE" '.animes["Sousou no Frieren"].last_cap')"
+check_eq "flujo: progreso guardado" "00:01:05" "$(history_field "$CASE" '.animes["Sousou no Frieren"].progress')"
+check_true "flujo: campo updated presente" test -n "$(history_field "$CASE" '.animes["Sousou no Frieren"].updated // empty')"
+
+# ── -c con argumento ─────────────────────────────────────────
+CASE=$(make_case continue_arg)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z"}}}'
+set_queue "$CASE" "✕  Salir"
+
+cli "$CASE" -c "frieren"
+check_eq "-c: exit 0" "0" "$LAST_CODE"
+check_eq "-c: una sola reproducción" "1" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_file_contains "-c: retoma progreso" "$CASE/mpv.log" "--start=00:00:40"
+check_file_contains "-c: retoma episodio 2" "$CASE/mpv.log" "Sousou no Frieren - Episodio 2"
+check_eq "-c: progreso actualizado" "00:01:05" "$(history_field "$CASE" '.animes["Sousou no Frieren"].progress')"
+
+# ── -c sin argumento (usa .last) ─────────────────────────────
+CASE=$(make_case continue_last)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:40","updated":"2026-01-01T00:00:00Z"}}}'
+set_queue "$CASE" "✕  Salir"
+
+cli "$CASE" -c
+check_eq "-c sin argumento: exit 0" "0" "$LAST_CODE"
+check_file_contains "-c sin argumento: retoma progreso" "$CASE/mpv.log" "--start=00:00:40"
+check_file_contains "-c sin argumento: retoma episodio 2" "$CASE/mpv.log" "Sousou no Frieren - Episodio 2"
+
+# ── -c con episodio guardado inexistente ─────────────────────
+CASE=$(make_case continue_missing)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":9,"progress":"00:00:30","updated":"2026-01-01T00:00:00Z"}}}'
+set_queue "$CASE" "1  ·  Sousou no Frieren - 1" "✕  Salir"
+
+cli "$CASE" -c "frieren"
+check_eq "-c episodio inexistente: exit 0" "0" "$LAST_CODE"
+check_contains "-c episodio inexistente: avisa" "$LAST_OUT" "ya no está disponible"
+check_file_contains "-c episodio inexistente: arranca de cero" "$CASE/mpv.log" "--start=00:00:00"
+check_file_not_contains "-c episodio inexistente: no usa progreso viejo" "$CASE/mpv.log" "--start=00:00:30"
+check_eq "-c episodio inexistente: guarda el nuevo" "1" "$(history_field "$CASE" '.animes["Sousou no Frieren"].last_cap')"
+
+# ── Fallback si mpv no guarda watch-later ────────────────────
+CASE=$(make_case no_watch_later)
+write_history "$CASE" '{"version":2,"last":"Sousou no Frieren","animes":{"Sousou no Frieren":{"last_cap":2,"progress":"00:00:30","updated":"2026-01-01T00:00:00Z"}}}'
+set_queue "$CASE" "✕  Salir"
+MPV_NO_SAVE=1
+cli "$CASE" -c "frieren"
+unset MPV_NO_SAVE
+check_eq "sin watch-later: exit 0" "0" "$LAST_CODE"
+check_file_contains "sin watch-later: usa la posición inicial" "$CASE/mpv.log" "--start=00:00:30"
+check_eq "sin watch-later: conserva progreso previo" "00:00:30" "$(history_field "$CASE" '.animes["Sousou no Frieren"].progress')"
+
+# ── Película ─────────────────────────────────────────────────
+CASE=$(make_case movie)
+set_queue "$CASE" "⏎  Menú"
+
+cli "$CASE" "movie"
+check_eq "película: exit 0" "0" "$LAST_CODE"
+check_file_contains "película: usa URL /pelicula/" "$CASE/curl.log" "https://jkanime.net/movie-test/pelicula/"
+check_file_contains "película: etiqueta Película" "$CASE/mpv.log" "Movie Test - Película"
+check_eq "película: guarda capítulo 1" "1" "$(history_field "$CASE" '.animes["Movie Test"].last_cap')"
+
+# ── Búsqueda con varios resultados ───────────────────────────
+CASE=$(make_case search_picker)
+set_queue "$CASE" "Movie Test" "✕  Salir"
+
+cli "$CASE" "ambos"
+check_eq "búsqueda múltiple: exit 0" "0" "$LAST_CODE"
+check_file_contains "búsqueda múltiple: elige Movie Test" "$CASE/mpv.log" "Movie Test - Película"
+check_eq "búsqueda múltiple: último anime" "Movie Test" "$(history_field "$CASE" '.last')"
+
+# ── Sin fuente (Mediafire eliminado) ─────────────────────────
+CASE=$(make_case nosource)
+set_queue "$CASE" "1  ·  No Source - 1" "✕  Salir"
+
+cli "$CASE" "nosource"
+check_eq "sin fuente: exit 0" "0" "$LAST_CODE"
+check_contains "sin fuente: mensaje de error" "$LAST_OUT" "No se pudo obtener un enlace de video"
+check_file_not_contains "sin fuente: no intenta Mediafire" "$CASE/curl.log" "mediafire.example"
+check_eq "sin fuente: no guarda historial" "null" "$(history_field "$CASE" '.animes["No Source"] // "null"')"
+
+# ── Historial dañado ─────────────────────────────────────────
+CASE=$(make_case corrupt)
+mkdir -p "$CASE/home/ani-esp"
+printf '%s\n' '{not-json' > "$CASE/home/ani-esp/history.json"
+
+cli "$CASE" "inexistente"
+check_eq "historial dañado: exit 0" "0" "$LAST_CODE"
+check_contains "historial dañado: avisa" "$LAST_OUT" "dañado"
+check_eq "historial dañado: respaldo .bak" "{not-json" "$(cat "$CASE/home/ani-esp/history.json.bak")"
+check_eq "historial dañado: nuevo historial v2" "2" "$(history_field "$CASE" '.version')"
+check_eq "historial dañado: animes vacío" "0" "$(history_field "$CASE" '.animes | length')"
+
+# ── Historial plano antiguo -> v2 ────────────────────────────
+CASE=$(make_case flat_migration)
+write_history "$CASE" '{"Old Anime":{"last_cap":5,"progress":"00:00:10"}}'
+
+cli "$CASE" "inexistente"
+check_eq "migración plana: versión 2" "2" "$(history_field "$CASE" '.version')"
+check_eq "migración plana: conserva capítulo" "5" "$(history_field "$CASE" '.animes["Old Anime"].last_cap')"
+check_eq "migración plana: conserva progreso" "00:00:10" "$(history_field "$CASE" '.animes["Old Anime"].progress')"
+check_eq "migración plana: last vacío" "" "$(history_field "$CASE" '.last')"
+
+# ── Historial SQLite antiguo ─────────────────────────────────
+if command -v python3 > /dev/null 2>&1; then
+    CASE=$(make_case sqlite_migration)
+    mkdir -p "$CASE/home/ani-esp"
+    python3 - "$CASE/home/ani-esp/history.db" <<'PY'
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+conn.execute("CREATE TABLE animes (anime TEXT, last_cap INTEGER, progress TEXT)")
+conn.execute("INSERT INTO animes VALUES ('Old Anime', 7, '00:00:20')")
+conn.commit()
+conn.close()
+PY
+    printf 'y\n' > "$CASE/stdin"
+    CLI_STDIN="$CASE/stdin"
+    cli "$CASE" "inexistente"
+    unset CLI_STDIN
+    check_contains "migración SQLite: avisa importación" "$LAST_OUT" "importado correctamente"
+    check_true "migración SQLite: borra history.db" test ! -e "$CASE/home/ani-esp/history.db"
+    check_eq "migración SQLite: versión 2" "2" "$(history_field "$CASE" '.version')"
+    check_eq "migración SQLite: conserva capítulo" "7" "$(history_field "$CASE" '.animes["Old Anime"].last_cap')"
+    check_eq "migración SQLite: conserva progreso" "00:00:20" "$(history_field "$CASE" '.animes["Old Anime"].progress')"
+    check_eq "migración SQLite: fija last" "Old Anime" "$(history_field "$CASE" '.last')"
+else
+    printf 'skip - migración SQLite (sin python3)\n'
+fi
+
+# ── -h / -v / opción inválida ────────────────────────────────
+CASE=$(make_case cli_meta)
+cli "$CASE" -h
+check_eq "-h: exit 0" "0" "$LAST_CODE"
+check_contains "-h: muestra uso" "$LAST_OUT" "Uso: ani-esp"
+check_true "-h: no crea historial" test ! -e "$CASE/home/ani-esp"
+
+cli "$CASE" -v
+VERSION=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$SCRIPT")
+check_eq "-v: exit 0" "0" "$LAST_CODE"
+check_contains "-v: muestra nombre" "$LAST_OUT" "ani-esp"
+check_contains "-v: muestra versión" "$LAST_OUT" "$VERSION"
+check_true "-v: no crea historial" test ! -e "$CASE/home/ani-esp"
+
+cli "$CASE" --desconocida
+check_eq "opción inválida: exit 1" "1" "$LAST_CODE"
+check_contains "opción inválida: error" "$LAST_OUT" "Opción no reconocida"
+check_true "opción inválida: no crea historial" test ! -e "$CASE/home/ani-esp"
+
+# ── Resumen ──────────────────────────────────────────────────
+printf '\n%d ok, %d fallos\n' "$PASS" "$FAIL"
+(( FAIL == 0 ))

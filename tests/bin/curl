@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+out=""
+method="GET"
+url=""
+while (( $# > 0 )); do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        -X) method="$2"; shift 2 ;;
+        -A|-b|-c|-H|-e|--data-urlencode) shift 2 ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *) url="$1"; shift ;;
+    esac
+done
+
+[[ -n "${CURL_LOG:-}" ]] && printf '%s %s\n' "$method" "$url" >> "$CURL_LOG"
+
+file=""
+while IFS=$'\t' read -r m u f; do
+    if [[ "$m" == "$method" && "$u" == "$url" ]]; then
+        file="$FIXTURE_DIR/$f"
+        break
+    fi
+done < "$FIXTURE_DIR/urls.tsv"
+
+if [[ -z "$file" || ! -f "$file" ]]; then
+    printf 'curl stub: sin fixture para %s %s\n' "$method" "$url" >&2
+    exit 22
+fi
+
+if [[ -n "$out" ]]; then
+    cat "$file" > "$out"
+else
+    cat "$file"
+fi

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+cat > /dev/null
+
+queue="${FZF_QUEUE:-}"
+[[ -n "$queue" && -s "$queue" ]] || exit 130
+
+IFS= read -r selection < "$queue" || exit 130
+tail -n +2 "$queue" > "$queue.next.$$" && mv "$queue.next.$$" "$queue"
+printf '%s\n' "$selection"

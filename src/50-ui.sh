@@ -1,0 +1,32 @@
+# ── Interfaz: selector y ayuda ──────────────────────────────
+# picker <prompt> [cabecera] [alto]
+picker() {
+    local prompt="$1" header="${2:-}" height="${3:-20}"
+    local args=(--prompt="$prompt" --height="$height" --border --info=inline \
+        --margin=1,1,0,0 --reverse --color="$FZF_COLORS")
+    [[ -n "$header" ]] && args+=(--header="$header")
+    fzf "${args[@]}"
+}
+
+show_help() {
+    cat <<EOF
+
+    Uso: ani-esp [opciones] [búsqueda]
+
+    Opciones:
+      -h, --help       Mostrar ayuda
+      -v, --version    Mostrar versión
+      -c, --continue   Retomar el anime desde su último episodio guardado
+
+    Ejemplos:
+      ani-esp
+      ani-esp "sousou no frieren"
+      ani-esp -c "sousou no frieren"
+      ani-esp -c
+
+EOF
+}
+
+show_version() {
+    echo -e "ani-esp ${PURPLE}v${VERSION}${NC}"
+}

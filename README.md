@@ -7,9 +7,11 @@ Fork de [ani-es](https://github.com/Zhuchii/ani-es) — cliente CLI para ver ani
 | Característica | ani-es | ani-esp |
 |---|---|---|
 | Navegación sin Ctrl+C | ❌ | ✅ Esc / Salir en cada pantalla |
-| Indicadores de carga | ❌ | ✅ Mensajes en cada operación de red |
-| Panel de info pre-reproducción | ❌ | ✅ Proveedor, fuente, episodio |
+| Mensajes de progreso | ❌ | ✅ Mensajes en cada operación de red |
+| Panel de info pre-reproducción | ❌ | ✅ Episodio y proveedor de la fuente |
 | Menú post-reproducción | Básico | ✅ 6 opciones con bucle interactivo |
+| Historial | SQLite | ✅ JSON con migración automática |
+| Archivos de descarga | En el directorio actual | ✅ Directorio temporal que se borra al salir |
 | Mensaje de actualización roto | ✅ (molesto) | ❌ Eliminado |
 | Errores de jq | ✅ | ❌ Suprimidos |
 
@@ -35,7 +37,7 @@ curl -sSL https://raw.githubusercontent.com/AndresAkm/ani-esp/main/ani-esp | sud
 
 ```bash
 # Dependencias
-sudo apt install wget fzf grep sed python3 mpv jq curl -y
+sudo apt install fzf jq curl mpv coreutils -y
 
 # Instalar el script (si usaste opción 1 o 2)
 sudo cp ani-esp /usr/local/bin/ani-esp
@@ -45,35 +47,125 @@ sudo chmod +x /usr/local/bin/ani-esp
 ## Uso
 
 ```bash
-ani-esp                  # buscar anime (interactivo)
-ani-esp "nombre anime"   # búsqueda directa
-ani-esp -c               # continúa el último anime visto
-ani-esp -h               # ayuda
-ani-esp -v               # versión
+ani-esp                          # buscar anime (interactivo)
+ani-esp "nombre anime"           # búsqueda directa
+ani-esp -c "nombre anime"        # retomar desde el último episodio guardado
+ani-esp -c                       # retomar el último anime del historial
+ani-esp -h                       # ayuda
+ani-esp -v                       # versión
 ```
 
 ## Flujo de uso
 
 1. Ejecutas `ani-esp`
-2. Escribes el nombre del anime → busca en jkanime.net
-3. Seleccionas el anime de los resultados → eliges episodio
-4. Panel de info (proveedor, fuente) → mpv reproduce
+2. Escribes el nombre del anime → busca en jkanime.net y muestra las coincidencias
+3. Seleccionas el anime → eliges episodio (con `-c` se salta este paso; sin nombre usa el último anime del historial)
+4. Panel de info (episodio, proveedor) → mpv reproduce desde el minuto guardado
 5. Al terminar, menú interactivo: siguiente, repetir, anterior, episodios, salir, menú
+
+El selector de episodios usa el listado real del sitio (con títulos y paginado). Si al
+retomar con `-c` el episodio guardado ya no existe, se avisa y se abre el selector.
+
+## Historial
+
+Se guarda en `~/ani-esp/history.json` después de cada reproducción:
+
+```json
+{
+  "version": 2,
+  "last": "Sousou no Frieren",
+  "animes": {
+    "Sousou no Frieren": {
+      "last_cap": 28,
+      "progress": "00:00:03",
+      "updated": "2026-01-01T00:00:00Z"
+    }
+  }
+}
+```
+
+- `last` guarda el último anime reproducido para que `ani-esp -c` funcione sin argumento.
+- Los historiales planos del formato anterior (`{"Anime": {...}}`) se convierten solos.
+- Si el JSON está dañado, se respalda como `history.json.bak` y se empieza uno nuevo.
+
+Si existe un `~/ani-esp/history.db` del formato antiguo (SQLite), se ofrece importarlo
+una sola vez al arrancar (requiere `python3`).
+
+En Termux no se puede leer la posición de reproducción, así que el progreso queda en
+`00:00:00` y `-c` retoma desde el inicio del episodio.
 
 ## Estructura
 
+El código fuente está dividido en módulos bajo `src/`. `ani-esp` sigue siendo un
+único archivo autocontenido (el que se descarga e instala) y se genera concatenando
+los módulos:
+
+```
+src/
+├── 00-config.sh       # versión, colores, rutas y estado de sesión
+├── 10-output.sh       # mensajes, banner y helpers de pantalla
+├── 15-system.sh       # detectar entorno (Linux/WSL/Termux) y dependencias
+├── 20-temp.sh         # directorio temporal y limpieza (trap EXIT)
+├── 30-network.sh      # curl, url_encode, base64
+├── 40-history.sh      # historial JSON v2, migraciones y persistencia
+├── 50-ui.sh           # selector fzf, ayuda y versión
+├── 60-search.sh       # búsqueda y selección de anime
+├── 70-anime.sh        # episodios por AJAX y selector
+├── 80-stream.sh       # extracción de iframes y URL del stream
+├── 90-playback.sh     # mpv/VLC, posición watch-later
+├── 95-watch.sh        # bucle de reproducción y menú de acciones
+└── 99-main.sh         # main, parseo de argumentos y entrada
+scripts/build.sh       # genera ani-esp desde src/ (--check valida)
+tests/                 # suite con fixtures y stubs
+ani-esp                # script generado y autocontenido
+```
+
+Para modificar el código:
+
+```bash
+# editar src/*.sh
+bash scripts/build.sh      # reconstruye ani-esp
+bash scripts/build.sh --check
+bash tests/run.sh
+```
+
+No editar `ani-esp` a mano: la suite falla si no está sincronizado con `src/`.
+
+Datos en tiempo de ejecución:
+
 ```
 ~/ani-esp/
-├── history.json      # historial de reproducción
-└── README.md
+└── history.json      # historial de reproducción
 ```
+
+Los archivos que se descargan de jkanime.net van a un directorio temporal propio de
+cada ejecución y se borran al salir; el script no escribe nada en el directorio actual.
 
 ## Dependencias
 
-- `mpv` (reproductor)
+- `mpv` (reproductor; en Termux se usa VLC o el navegador del sistema)
 - `fzf` (menús interactivos)
-- `jq` (historial JSON)
-- `wget`, `curl`, `python3`, `grep`, `sed`
+- `jq` (historial y codificación de la búsqueda)
+- `curl`, `grep`, `sed`, `awk`, `base64` (utilidades del sistema)
+- `python3` (solo para importar el `history.db` antiguo)
+
+## Tests
+
+```bash
+bash tests/run.sh
+```
+
+La suite no usa red: trae fixtures HTML/JSON y stubs de `curl`, `fzf` y `mpv`.
+Requiere `jq` igual que el script (y `cmp` para verificar el build). Cubre parseo,
+flujo completo, menú, `-c` con y sin argumento, películas, historial
+v2/migraciones/corrupción, opciones de CLI, el fallo sin fuente y que `ani-esp`
+esté sincronizado con `src/`.
+
+## Compatibilidad
+
+Probado en GNU/Linux y WSL. No depende de `grep -P`, así que debería funcionar en
+macOS/BSD (no verificado). Termux está soportado sin retomar el minuto de reproducción
+(no verificado en dispositivo real).
 
 ## Licencia
 

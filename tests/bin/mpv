@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+wl_dir=""
+for arg in "$@"; do
+    case "$arg" in
+        --watch-later-directory=*) wl_dir="${arg#*=}" ;;
+        --*) ;;
+        *) ;;
+    esac
+done
+
+if [[ -n "${MPV_LOG:-}" ]]; then
+    printf '%s\n' "$*" >> "$MPV_LOG"
+fi
+
+if [[ -n "$wl_dir" && "${MPV_NO_SAVE:-0}" != "1" ]]; then
+    mkdir -p "$wl_dir"
+    printf 'start=%s\n' "${MPV_END_POSITION:-65.4}" > "$wl_dir/current"
+fi
+
+exit 0
