@@ -2,7 +2,7 @@
 show_info() {
     local titulo="$1" etiqueta="$2" origen="$3"
     echo -e "  ${GREEN}${titulo}${NC}"
-    echo -e "  ${CYAN}${etiqueta}  ·  ${PURPLE}jkanime.net${CYAN}  ·  ${BLUE}${origen}${NC}"
+    echo -e "  ${CYAN}${etiqueta}  ·  ${PURPLE}${PROVIDER_NAME}${CYAN}  ·  ${BLUE}${origen}${NC}"
     thin_rule
     echo ""
 }
@@ -54,9 +54,20 @@ play_media() {
     rm -rf "$wl_dir"
     mkdir -p "$wl_dir"
 
-    mpv --save-position-on-quit --watch-later-directory="$wl_dir" \
-        --start="$start" --msg-level=ffmpeg=no --force-media-title="$label" "$stream" \
-        > /dev/null
+    local args=(
+        --save-position-on-quit
+        "--watch-later-directory=$wl_dir"
+        "--start=$start"
+        --msg-level=ffmpeg=no
+        "--force-media-title=$label"
+    )
+    if [[ "$PROVIDER" == veranime ]]; then
+        args+=(--user-agent="$USER_AGENT")
+        args+=(--http-header-fields="Sec-Fetch-Site: same-origin,Referer: ${STREAM_REFERER},Accept-Language: es-ES,es;q=0.9")
+    fi
+    args+=("$stream")
+
+    mpv "${args[@]}" > /dev/null
 
     POSITION=$(watch_later_position "$wl_dir") || POSITION="$start"
 }

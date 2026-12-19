@@ -4,7 +4,7 @@
 watch_anime() {
     local titulo="$1" anime_url="${2%/}"
     local html="$WORK_DIR/anime.html"
-    local es_pelicula=0 tipo total ultimo
+    local es_pelicula=0 tipo total ultimo ultimo_label
     local ep progress="00:00:00"
 
     echo -e "${CYAN}  Obteniendo página de \"${GREEN}${titulo}${CYAN}\"...${NC}"
@@ -14,11 +14,10 @@ watch_anime() {
         return 0
     fi
 
-    tipo=$(grep -oE '<span>Tipo:</span>[[:space:]]+[^<]+' "$html" \
-        | tail -n 1 | sed -E 's/^<span>Tipo:<\/span>[[:space:]]+//') || true
+    tipo=$(get_anime_type "$html" "$anime_url") || true
     [[ "$tipo" == Pelicula* || "$tipo" == Película* ]] && es_pelicula=1
 
-    total=$(load_episodes "$html") || true
+    total=$(load_episodes "$html" "$anime_url") || true
     if [[ -z "$total" || ! "$total" =~ ^[0-9]+$ || "$total" -eq 0 || ! -s "$WORK_DIR/episodes.tsv" ]]; then
         echo -e "${RED}  No se encontraron episodios para \"${titulo}\".${NC}"
         echo -e "  Enlace: ${CYAN}${anime_url}${NC}"
@@ -27,10 +26,12 @@ watch_anime() {
     fi
 
     ultimo=$(get_last_cap "$titulo")
+    ultimo_label="$ultimo"
+    [[ -n "$ultimo" ]] && ultimo_label=$(episode_display "$ultimo")
 
     banner "Anime: ${GREEN}${titulo}${NC}" \
         "Tipo:  ${YELLOW}${tipo}${NC}" \
-        "Último visto: ${GREEN}${ultimo:--}${NC}"
+        "Último visto: ${GREEN}${ultimo_label:--}${NC}"
 
     if (( CONTINUE )) && [[ -n "$ultimo" ]]; then
         if episode_exists "$ultimo"; then
@@ -38,7 +39,7 @@ watch_anime() {
             progress=$(get_progress "$titulo")
         else
             warn "El episodio guardado (${ultimo}) ya no está disponible."
-            ep=$(pick_episode "$titulo" "$tipo" "$total" "$ultimo") || true
+            ep=$(pick_episode "$titulo" "$tipo" "$total" "$ultimo_label") || true
             [[ -z "$ep" ]] && return 0
         fi
     elif (( es_pelicula )); then
@@ -50,24 +51,23 @@ watch_anime() {
             return 0
         fi
     else
-        ep=$(pick_episode "$titulo" "$tipo" "$total" "$ultimo") || true
+        ep=$(pick_episode "$titulo" "$tipo" "$total" "$ultimo_label") || true
         [[ -z "$ep" ]] && return 0
     fi
 
     while :; do
         clear_screen
 
-        local sufijo etiqueta
+        local etiqueta ep_url
         if (( es_pelicula )); then
-            sufijo=pelicula
             etiqueta="Película"
         else
-            sufijo="$ep"
-            etiqueta="Episodio $ep"
+            etiqueta=$(episode_label "$ep")
         fi
+        ep_url=$(episode_url "$anime_url" "$ep" "$es_pelicula") || true
 
         echo -e "${CYAN}  Obteniendo fuente del episodio...${NC}"
-        if resolve_stream "$anime_url/$sufijo/"; then
+        if resolve_stream "$ep_url"; then
             show_info "$titulo" "$etiqueta" "$SOURCE_NAME"
             echo -e "${CYAN}  Reproduciendo con mpv...${NC}"
             play_media "$STREAM_URL" "$titulo - $etiqueta" "$progress"
@@ -77,7 +77,6 @@ watch_anime() {
             echo -e "${RED}  No se pudo obtener un enlace de video para este episodio.${NC}"
         fi
 
-        # El menú se repite hasta que la acción cambie de episodio o salga.
         local accion
         while :; do
             thin_rule
@@ -93,24 +92,28 @@ watch_anime() {
 
             case "${accion:-}" in
                 *Siguiente)
-                    if (( ep >= total )); then
+                    local siguiente
+                    siguiente=$(episode_next "$ep") || true
+                    if [[ -z "$siguiente" ]]; then
                         echo -e "  ${YELLOW}Ya estás en el último episodio.${NC}"
                         continue
                     fi
-                    ep=$((ep + 1))
+                    ep="$siguiente"
                     ;;
                 *Anterior)
-                    if (( ep <= 1 )); then
+                    local anterior
+                    anterior=$(episode_prev "$ep") || true
+                    if [[ -z "$anterior" ]]; then
                         echo -e "  ${YELLOW}Ya estás en el primer episodio.${NC}"
                         continue
                     fi
-                    ep=$((ep - 1))
+                    ep="$anterior"
                     ;;
                 *Repetir)
                     ;;
                 *Episodios)
                     local elegido
-                    elegido=$(pick_episode "$titulo" "$tipo" "$total" "$ep") || true
+                    elegido=$(pick_episode "$titulo" "$tipo" "$total" "$(episode_display "$ep")") || true
                     [[ -z "$elegido" ]] && continue
                     ep="$elegido"
                     ;;

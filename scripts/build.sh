@@ -9,11 +9,13 @@ MODULES=(
     src/15-system.sh
     src/20-temp.sh
     src/30-network.sh
+    src/35-provider.sh
     src/40-history.sh
     src/50-ui.sh
     src/60-search.sh
     src/70-anime.sh
     src/80-stream.sh
+    src/85-veranime.sh
     src/90-playback.sh
     src/95-watch.sh
     src/99-main.sh
@@ -23,7 +25,7 @@ render() {
     cat <<'HEADER'
 #!/usr/bin/env bash
 #
-# ani-esp — busca y reproduce anime en español desde jkanime.net con mpv.
+# ani-esp — busca y reproduce anime en español desde jkanime.net o verani.me con mpv.
 #
 # ARCHIVO GENERADO por scripts/build.sh a partir de src/*.sh.
 # No editar a mano: modifica el módulo correspondiente y reconstruye.

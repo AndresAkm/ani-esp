@@ -18,3 +18,13 @@ GET	https://jkanime.net/novideo-test/	anime_nosource.html
 POST	https://jkanime.net/ajax/episodes/3506/	episodes_nosource_p1.json
 GET	https://jkanime.net/novideo-test/1/	episode_nosource.html
 GET	https://mediafire.example/file	mediafire_page.html
+GET	https://verani.me/?s=frieren	verani_search_frieren.html
+GET	https://verani.me/?s=coraline	verani_search_coraline.html
+GET	https://verani.me/sousou-no-frieren/	verani_anime_frieren.html
+GET	https://verani.me/sousou-no-frieren/capitulo-1-el-final-de-la-aventura/	verani_episode.html
+GET	https://verani.me/sousou-no-frieren/capitulo-10-una-maga-poderosa/	verani_episode.html
+GET	https://verani.me/sousou-no-frieren/capitulo-11-magia/	verani_episode.html
+GET	https://verani.me/sousou-no-frieren/episodio-2/	verani_episode.html
+GET	https://verani.me/sousou-no-frieren/episodio-2x10/	verani_episode.html
+GET	https://verani.me/pelicula/los-mundos-de-coraline/	verani_movie.html
+GET	https://www.mp4upload.com/embed-movie.html	verani_player_mp4upload.html

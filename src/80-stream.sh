@@ -39,11 +39,10 @@ player_candidates() {
 }
 
 # URL del episodio -> fija STREAM_URL y SOURCE_NAME (proveedor usado).
-resolve_stream() {
+resolve_stream_jkanime() {
     local ep_url="$1" html="$WORK_DIR/episode.html" player="$WORK_DIR/player.html"
     local src
 
-    STREAM_URL=""
     get "$ep_url" "$html" || return 1
 
     while IFS= read -r src; do
@@ -62,4 +61,16 @@ resolve_stream() {
     done < <(player_candidates "$html")
 
     return 1
+}
+
+resolve_stream() {
+    local ep_url="$1"
+    SOURCE_NAME=""
+    STREAM_URL=""
+    STREAM_REFERER=""
+    case "$PROVIDER" in
+        jkanime) resolve_stream_jkanime "$ep_url" ;;
+        veranime) resolve_stream_veranime "$ep_url" ;;
+        *) return 1 ;;
+    esac
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# ani-esp — busca y reproduce anime en español desde jkanime.net con mpv.
+# ani-esp — busca y reproduce anime en español desde jkanime.net o verani.me con mpv.
 #
 # ARCHIVO GENERADO por scripts/build.sh a partir de src/*.sh.
 # No editar a mano: modifica el módulo correspondiente y reconstruye.
@@ -13,13 +13,16 @@
 # ── Configuración y estado de la sesión ─────────────────────
 set -uo pipefail
 
-VERSION="1.6.0"
+VERSION="1.7.0"
 
-readonly BASE_URL="https://jkanime.net"
+PROVIDER="jkanime"
+PROVIDER_NAME="jkanime.net"
+BASE_URL="https://jkanime.net"
 readonly USER_AGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
 readonly HISTORY_DIR="$HOME/ani-esp"
 readonly HISTORY_FILE="$HISTORY_DIR/history.json"
 readonly LEGACY_DB="$HISTORY_DIR/history.db"
+readonly CONFIG_FILE="$HISTORY_DIR/config"
 readonly FZF_COLORS="fg:#d0d0d0,bg:#1a1a2e,hl:#e94560,fg+:#ffffff,bg+:#16213e,hl+:#e94560,pointer:#e94560"
 
 # Colores ANSI
@@ -40,7 +43,10 @@ SELECTION_TITLE=""   # resultado elegido en la búsqueda
 SELECTION_URL=""
 SOURCE_NAME=""       # proveedor del stream resuelto
 STREAM_URL=""        # URL del video del episodio actual
+STREAM_REFERER=""    # Referer necesario para reproducir el stream
 POSITION="00:00:00"  # última posición reproducida (HH:MM:SS)
+PROVIDER_CLI=""      # -p/--provider recibido por argumento
+SET_PROVIDER=""      # --set-provider recibido por argumento
 
 # ══════════════════════════════════════════════════════════════
 # Módulo: src/10-output.sh
@@ -131,6 +137,75 @@ decode_b64() {
     local data="$1"
     printf '%s' "$data" | base64 -d 2>/dev/null && return 0
     printf '%s' "$data" | base64 -D 2>/dev/null
+}
+
+# ══════════════════════════════════════════════════════════════
+# Módulo: src/35-provider.sh
+# ══════════════════════════════════════════════════════════════
+
+provider_valid() {
+    case "${1:-}" in
+        jkanime|veranime) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+provider_display_name() {
+    case "${1:-}" in
+        jkanime) printf 'jkanime.net' ;;
+        veranime) printf 'verani.me' ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+provider_base_url() {
+    case "${1:-}" in
+        jkanime) printf 'https://jkanime.net' ;;
+        veranime) printf 'https://verani.me' ;;
+        *) printf '' ;;
+    esac
+}
+
+read_saved_provider() {
+    [[ -r "$CONFIG_FILE" ]] || return 0
+    grep '^PROVIDER=' "$CONFIG_FILE" 2>/dev/null \
+        | tail -n 1 \
+        | sed -e 's/^PROVIDER=//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+            -e 's/^"//' -e 's/"$//' \
+        | tr -d '\r' || true
+}
+
+resolve_provider() {
+    local saved=""
+    if [[ -n "${PROVIDER_CLI:-}" ]]; then
+        PROVIDER="$PROVIDER_CLI"
+    else
+        saved=$(read_saved_provider)
+        if [[ -n "$saved" ]]; then
+            if provider_valid "$saved"; then
+                PROVIDER="$saved"
+            else
+                warn "El proveedor guardado (${saved}) no es válido; se usará jkanime."
+                PROVIDER="jkanime"
+            fi
+        else
+            PROVIDER="jkanime"
+        fi
+    fi
+    PROVIDER_NAME=$(provider_display_name "$PROVIDER")
+    BASE_URL=$(provider_base_url "$PROVIDER")
+}
+
+set_provider_config() {
+    local provider="${1:-}" tmp
+    provider_valid "$provider" || return 1
+    mkdir -p "$HISTORY_DIR" || return 1
+    tmp="$CONFIG_FILE.tmp.$$"
+    printf 'PROVIDER=%s\n' "$provider" > "$tmp" || {
+        rm -f "$tmp"
+        return 1
+    }
+    mv "$tmp" "$CONFIG_FILE"
 }
 
 # ══════════════════════════════════════════════════════════════
@@ -289,15 +364,20 @@ show_help() {
     Uso: ani-esp [opciones] [búsqueda]
 
     Opciones:
-      -h, --help       Mostrar ayuda
-      -v, --version    Mostrar versión
-      -c, --continue   Retomar el anime desde su último episodio guardado
+      -h, --help                Mostrar ayuda
+      -v, --version             Mostrar versión
+      -c, --continue            Retomar el anime desde su último episodio guardado
+      -p, --provider <nombre>   Usar jkanime o veranime en esta ejecución
+          --set-provider <nombre>
+                                Guardar el proveedor predeterminado
 
     Ejemplos:
       ani-esp
       ani-esp "sousou no frieren"
       ani-esp -c "sousou no frieren"
       ani-esp -c
+      ani-esp -p veranime "frieren"
+      ani-esp --set-provider veranime
 
 EOF
 }
@@ -311,7 +391,6 @@ show_version() {
 # ══════════════════════════════════════════════════════════════
 
 # ── Búsqueda de animes ──────────────────────────────────────
-# URL del título elegido: primera coincidencia exacta de título en el TSV.
 lookup_url() {
     local file="$1" title="$2" url name
     while IFS=$'\t' read -r url name; do
@@ -323,21 +402,8 @@ lookup_url() {
     return 1
 }
 
-# search_anime <término>: fija SELECTION_TITLE y SELECTION_URL.
-search_anime() {
-    local query="$1" html="$WORK_DIR/search.html" tsv="$WORK_DIR/results.tsv"
-
-    echo -e "${CYAN}  Buscando \"${YELLOW}${query}${CYAN}\"...${NC}"
-    if ! get "$BASE_URL/buscar/$(url_encode "$query")/" "$html"; then
-        warn "No se pudo consultar jkanime.net."
-        pause
-        return 1
-    fi
-
-    grep -oE '<h5><a[[:space:]]+href="[^"]+"[^>]*>[^<]*' "$html" \
-        | sed -E 's/^<h5><a[[:space:]]+href="([^"]+)"[^>]*>(.*)$/\1\t\2/' \
-        | sed 's/&quot;//g' \
-        | awk -F'\t' '$1 ~ /^https?:\/\//' > "$tsv" || true
+select_search_result() {
+    local tsv="$1" query="$2" url title
 
     if [[ ! -s "$tsv" ]]; then
         echo -e "  ${YELLOW}Sin resultados para \"${query}\".${NC}"
@@ -345,7 +411,6 @@ search_anime() {
         return 1
     fi
 
-    local url title
     if [[ "$(wc -l < "$tsv")" -eq 1 ]]; then
         IFS=$'\t' read -r url title < "$tsv"
         echo -e "  ${GREEN}Cargando \"${title}\"...${NC}"
@@ -359,14 +424,38 @@ search_anime() {
     SELECTION_URL="$url"
 }
 
+search_anime_jkanime() {
+    local query="$1" html="$WORK_DIR/search.html" tsv="$WORK_DIR/results.tsv"
+
+    echo -e "${CYAN}  Buscando \"${YELLOW}${query}${CYAN}\"...${NC}"
+    if ! get "$BASE_URL/buscar/$(url_encode "$query")/" "$html"; then
+        warn "No se pudo consultar ${PROVIDER_NAME}."
+        pause
+        return 1
+    fi
+
+    grep -oE '<h5><a[[:space:]]+href="[^"]+"[^>]*>[^<]*' "$html" \
+        | sed -E 's/^<h5><a[[:space:]]+href="([^"]+)"[^>]*>(.*)$/\1\t\2/' \
+        | sed 's/&quot;//g' \
+        | awk -F'\t' '$1 ~ /^https?:\/\//' > "$tsv" || true
+
+    select_search_result "$tsv" "$query"
+}
+
+search_anime() {
+    case "$PROVIDER" in
+        jkanime) search_anime_jkanime "$1" ;;
+        veranime) search_anime_veranime "$1" ;;
+        *) return 1 ;;
+    esac
+}
+
 # ══════════════════════════════════════════════════════════════
 # Módulo: src/70-anime.sh
 # ══════════════════════════════════════════════════════════════
 
 # ── Datos del anime y episodios ─────────────────────────────
-# load_episodes <html>: descarga todas las páginas del AJAX, escribe
-# $WORK_DIR/episodes.tsv (número<TAB>título) e imprime el total.
-load_episodes() {
+load_episodes_jkanime() {
     local html="$1" token api page response last total
     local tsv="$WORK_DIR/episodes.tsv"
 
@@ -391,7 +480,7 @@ load_episodes() {
         jq -e 'type == "object"' > /dev/null <<< "$response" || return 1
         total=$(jq -r '.total // empty' <<< "$response") || return 1
         [[ "$total" =~ ^[0-9]+$ ]] || return 1
-        jq -r '.data[]? | "\(.number)\t\(.title)"' <<< "$response" >> "$tsv" || return 1
+        jq -r '.data[]? | "\(.number)\t\(.number)\t\(.title)\t"' <<< "$response" >> "$tsv" || return 1
 
         last=$(jq -r '.last_page // 1' <<< "$response") || return 1
         [[ "$last" =~ ^[0-9]+$ ]] || last=1
@@ -404,26 +493,128 @@ load_episodes() {
     printf '%s' "$total"
 }
 
+load_episodes() {
+    local html="$1" anime_url="${2:-}"
+    case "$PROVIDER" in
+        jkanime) load_episodes_jkanime "$html" ;;
+        veranime) load_episodes_veranime "$html" "$anime_url" ;;
+        *) return 1 ;;
+    esac
+}
+
+get_anime_type() {
+    local html="$1" anime_url="${2:-}" tipo=""
+    case "$PROVIDER" in
+        jkanime)
+            tipo=$(grep -oE '<span>Tipo:</span>[[:space:]]+[^<]+' "$html" \
+                | tail -n 1 | sed -E 's/^<span>Tipo:<\/span>[[:space:]]+//') || true
+            printf '%s' "$tipo"
+            ;;
+        veranime)
+            if is_movie_veranime "$html" "$anime_url"; then
+                printf 'Película'
+            else
+                printf 'Serie'
+            fi
+            ;;
+    esac
+}
+
 episode_exists() {
     local n="$1"
     [[ -n "$n" && "$n" =~ ^[0-9]+$ ]] || return 1
-    grep -q "^${n}"$'\t' "$WORK_DIR/episodes.tsv" 2>/dev/null
+    awk -F'\t' -v k="$n" '$1 == k { found = 1 } END { exit !found }' \
+        "$WORK_DIR/episodes.tsv" 2>/dev/null
 }
 
-# pick_episode <título> <tipo> <total> <último visto>: imprime el número elegido.
 pick_episode() {
     local titulo="$1" tipo="$2" total="$3" ultimo="${4:--}" header elegido
-    local num title
+    local key disp title url
     header=$(printf '\n  ═══ %s ═══\n  Tipo: %s  |  Episodios: %s  |  Último visto: %s\n  ─────────────────────────────────────────────' \
         "$titulo" "$tipo" "$total" "$ultimo")
     elegido=$(
-        while IFS=$'\t' read -r num title; do
-            printf '%s  ·  %s\n' "$num" "$title"
+        while IFS=$'\t' read -r key disp title url; do
+            printf '%s  ·  %s\n' "$disp" "$title"
         done < "$WORK_DIR/episodes.tsv" \
             | picker "Elige un episodio: " "$header" "~30"
     ) || true
     [[ -n "$elegido" ]] || return 1
-    printf '%s' "${elegido%%[[:space:]]*}"
+    while IFS=$'\t' read -r key disp title url; do
+        if [[ "$disp  ·  $title" == "$elegido" ]]; then
+            printf '%s' "$key"
+            return 0
+        fi
+    done < "$WORK_DIR/episodes.tsv"
+    return 1
+}
+
+episode_display() {
+    local key="$1" k disp title url
+    if [[ -f "$WORK_DIR/episodes.tsv" ]]; then
+        while IFS=$'\t' read -r k disp title url; do
+            if [[ "$k" == "$key" ]]; then
+                printf '%s' "$disp"
+                return 0
+            fi
+        done < "$WORK_DIR/episodes.tsv"
+    fi
+    printf '%s' "$key"
+}
+
+episode_label() {
+    local key="$1"
+    case "$PROVIDER" in
+        jkanime) printf 'Episodio %s' "$key" ;;
+        veranime) episode_display "$key" ;;
+        *) printf '%s' "$key" ;;
+    esac
+}
+
+episode_url() {
+    local anime_url="${1%/}" key="$2" es_pelicula="${3:-0}" k disp title url
+    if [[ -f "$WORK_DIR/episodes.tsv" ]]; then
+        while IFS=$'\t' read -r k disp title url; do
+            if [[ "$k" == "$key" ]]; then
+                if [[ -n "$url" ]]; then
+                    printf '%s' "$url"
+                    return 0
+                fi
+                break
+            fi
+        done < "$WORK_DIR/episodes.tsv"
+    fi
+    if (( es_pelicula )); then
+        printf '%s/pelicula/' "$anime_url"
+    else
+        printf '%s/%s/' "$anime_url" "$key"
+    fi
+}
+
+episode_next() {
+    local key="$1" k disp title url found=0
+    [[ -f "$WORK_DIR/episodes.tsv" ]] || return 1
+    while IFS=$'\t' read -r k disp title url; do
+        if (( found )); then
+            printf '%s' "$k"
+            return 0
+        fi
+        [[ "$k" == "$key" ]] && found=1
+    done < "$WORK_DIR/episodes.tsv"
+    return 1
+}
+
+episode_prev() {
+    local key="$1" k disp title url prev=""
+    [[ -f "$WORK_DIR/episodes.tsv" ]] || return 1
+    while IFS=$'\t' read -r k disp title url; do
+        if [[ "$k" == "$key" ]]; then
+            [[ -n "$prev" ]] || return 1
+            printf '%s' "$prev"
+            return 0
+        fi
+        prev="$k"
+    done < "$WORK_DIR/episodes.tsv"
+    return 1
 }
 
 # ══════════════════════════════════════════════════════════════
@@ -471,11 +662,10 @@ player_candidates() {
 }
 
 # URL del episodio -> fija STREAM_URL y SOURCE_NAME (proveedor usado).
-resolve_stream() {
+resolve_stream_jkanime() {
     local ep_url="$1" html="$WORK_DIR/episode.html" player="$WORK_DIR/player.html"
     local src
 
-    STREAM_URL=""
     get "$ep_url" "$html" || return 1
 
     while IFS= read -r src; do
@@ -496,6 +686,371 @@ resolve_stream() {
     return 1
 }
 
+resolve_stream() {
+    local ep_url="$1"
+    SOURCE_NAME=""
+    STREAM_URL=""
+    STREAM_REFERER=""
+    case "$PROVIDER" in
+        jkanime) resolve_stream_jkanime "$ep_url" ;;
+        veranime) resolve_stream_veranime "$ep_url" ;;
+        *) return 1 ;;
+    esac
+}
+
+# ══════════════════════════════════════════════════════════════
+# Módulo: src/85-veranime.sh
+# ══════════════════════════════════════════════════════════════
+
+is_movie_veranime() {
+    local html="${1:-}" url="${2:-}"
+    case "$url" in
+        */pelicula/*|*/pelicula) return 0 ;;
+    esac
+    [[ -n "$html" && -f "$html" ]] || return 1
+    grep -qE 'class="[^"]*(pelicula-landing-page|single-pelicula)[^"]*"' "$html" 2>/dev/null
+}
+
+parse_veranime_search() {
+    local html="$1"
+    tr '\r\n' '  ' < "$html" | awk '
+    function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+    function decode(s, t) {
+        t = s
+        gsub(/&amp;/, "\\&", t)
+        gsub(/&#0*38;/, "\\&", t)
+        gsub(/&quot;/, "\"", t)
+        gsub(/&#0*39;|&#x27;|&#X27;|&apos;|&#8217;/, sprintf("%c", 39), t)
+        gsub(/&#8211;|&#8212;/, "-", t)
+        gsub(/&hellip;/, "...", t)
+        gsub(/&nbsp;/, " ", t)
+        gsub(/&aacute;/, "á", t)
+        gsub(/&eacute;/, "é", t)
+        gsub(/&iacute;/, "í", t)
+        gsub(/&oacute;/, "ó", t)
+        gsub(/&uacute;/, "ú", t)
+        gsub(/&ntilde;/, "ñ", t)
+        gsub(/&Aacute;/, "Á", t)
+        gsub(/&Eacute;/, "É", t)
+        gsub(/&Iacute;/, "Í", t)
+        gsub(/&Oacute;/, "Ó", t)
+        gsub(/&Uacute;/, "Ú", t)
+        gsub(/&Ntilde;/, "Ñ", t)
+        return t
+    }
+    {
+        line = $0
+        gsub(/<\/article>/, "\n", line)
+        n = split(line, parts, "\n")
+        for (i = 1; i <= n; i++) {
+            rec = parts[i]
+            if (rec !~ /<article[^>]*class="[^"]*(anime|pelicula)-card/) continue
+            url = ""
+            if (match(rec, /<a[^>]*class="card-link"[^>]*>/)) {
+                tag = substr(rec, RSTART, RLENGTH)
+                if (match(tag, /href="[^"]+"/)) {
+                    s = substr(tag, RSTART, RLENGTH)
+                    sub(/^href="/, "", s)
+                    sub(/"$/, "", s)
+                    url = s
+                }
+            }
+            if (url == "" && match(rec, /onclick="window\.location\.href=/)) {
+                rest = substr(rec, RSTART + RLENGTH)
+                q = substr(rest, 1, 1)
+                if (q == "\"" || q == sprintf("%c", 39)) {
+                    rest = substr(rest, 2)
+                    p = index(rest, q)
+                    if (p > 1) url = substr(rest, 1, p - 1)
+                }
+            }
+            if (url == "") continue
+            title = ""
+            if (match(rec, /class="card-title"[^>]*>[^<]*/)) {
+                s = substr(rec, RSTART, RLENGTH)
+                sub(/^class="card-title"[^>]*>/, "", s)
+                title = trim(decode(s))
+            }
+            if (title == "") continue
+            printf "%s\t%s\n", url, title
+        }
+    }'
+}
+
+parse_veranime_episodes() {
+    local html="$1"
+    tr '\r\n' '  ' < "$html" | awk '
+    function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
+    function decode(s, t) {
+        t = s
+        gsub(/&amp;/, "\\&", t)
+        gsub(/&#0*38;/, "\\&", t)
+        gsub(/&quot;/, "\"", t)
+        gsub(/&#0*39;|&#x27;|&#X27;|&apos;|&#8217;/, sprintf("%c", 39), t)
+        gsub(/&#8211;|&#8212;/, "-", t)
+        gsub(/&hellip;/, "...", t)
+        gsub(/&nbsp;/, " ", t)
+        gsub(/&aacute;/, "á", t)
+        gsub(/&eacute;/, "é", t)
+        gsub(/&iacute;/, "í", t)
+        gsub(/&oacute;/, "ó", t)
+        gsub(/&uacute;/, "ú", t)
+        gsub(/&ntilde;/, "ñ", t)
+        gsub(/&Aacute;/, "Á", t)
+        gsub(/&Eacute;/, "É", t)
+        gsub(/&Iacute;/, "Í", t)
+        gsub(/&Oacute;/, "Ó", t)
+        gsub(/&Uacute;/, "Ú", t)
+        gsub(/&Ntilde;/, "Ñ", t)
+        return t
+    }
+    {
+        line = $0
+        gsub(/<\/a>/, "\n", line)
+        n = split(line, parts, "\n")
+        for (i = 1; i <= n; i++) {
+            rec = parts[i]
+            rest = rec
+            while (match(rest, /temporada-name"[^>]*data-season-num="[0-9]+"/)) {
+                s = substr(rest, RSTART, RLENGTH)
+                sub(/^.*data-season-num="/, "", s)
+                sub(/".*$/, "", s)
+                season = s + 0
+                rest = substr(rest, RSTART + RLENGTH)
+            }
+            if (!match(rec, /<a[^>]*class="capitulo-card-link"[^>]*>/)) continue
+            anchor_end = RSTART + RLENGTH
+            tag = substr(rec, RSTART, RLENGTH)
+            if (!match(tag, /href="[^"]+"/)) continue
+            url = substr(tag, RSTART, RLENGTH)
+            sub(/^href="/, "", url)
+            sub(/"$/, "", url)
+            body = substr(rec, anchor_end)
+            title = ""
+            if (match(body, /class="capitulo-card-title"[^>]*>[^<]*/)) {
+                s = substr(body, RSTART, RLENGTH)
+                sub(/^class="capitulo-card-title"[^>]*>/, "", s)
+                title = trim(decode(s))
+            }
+            subtitle = ""
+            if (match(body, /class="capitulo-card-subtitle"[^>]*>[^<]*/)) {
+                s = substr(body, RSTART, RLENGTH)
+                sub(/^class="capitulo-card-subtitle"[^>]*>/, "", s)
+                subtitle = trim(decode(s))
+            }
+            if (url == "" || title == "") continue
+            epnum = ""
+            if (match(subtitle, /^[Ee]pisodio[[:space:]]+[0-9]+x[0-9]+/)) {
+                s = substr(subtitle, RSTART, RLENGTH)
+                sub(/^[Ee]pisodio[[:space:]]+[0-9]+x/, "", s)
+                epnum = s + 0
+            }
+            if (epnum == "" && match(title, /[0-9]+x[0-9]+/)) {
+                s = substr(title, RSTART, RLENGTH)
+                sub(/^[0-9]+x/, "", s)
+                epnum = s + 0
+            }
+            if (epnum == "" && match(title, /[0-9]+/)) epnum = substr(title, RSTART, RLENGTH) + 0
+            if (epnum == "" || epnum <= 0) continue
+            if (season <= 0) season = 1
+            lower = tolower(subtitle)
+            eptitle = subtitle
+            if (eptitle == "" || lower ~ /^episodio$/ \
+                || lower ~ /^episodio[[:space:]]+[0-9]+(x[0-9]+)?$/ \
+                || lower ~ /^capitulo$/ || lower ~ /^capitulo[[:space:]]+[0-9]+(x[0-9]+)?$/ \
+                || lower ~ /^capítulo$/ || lower ~ /^capítulo[[:space:]]+[0-9]+(x[0-9]+)?$/) {
+                eptitle = title
+            }
+            key = season * 10000 + epnum
+            printf "%d\tT%d E%d\t%s\t%s\n", key, season, epnum, eptitle, url
+        }
+    }' | sort -t $'\t' -k1,1n
+}
+
+load_episodes_veranime() {
+    local html="$1" anime_url="${2:-}" tsv="$WORK_DIR/episodes.tsv" total
+    if is_movie_veranime "$html" "$anime_url"; then
+        printf '1\tPelícula\tPelícula\t%s/\n' "${anime_url%/}" > "$tsv" || return 1
+        printf '1'
+        return 0
+    fi
+    parse_veranime_episodes "$html" > "$tsv" || return 1
+    [[ -s "$tsv" ]] || return 1
+    total=$(wc -l < "$tsv" | tr -d '[:space:]')
+    printf '%s' "$total"
+}
+
+search_anime_veranime() {
+    local query="$1" html="$WORK_DIR/search.html" tsv="$WORK_DIR/results.tsv"
+
+    echo -e "${CYAN}  Buscando \"${YELLOW}${query}${CYAN}\"...${NC}"
+    if ! get "$BASE_URL/?s=$(url_encode "$query")" "$html"; then
+        warn "No se pudo consultar ${PROVIDER_NAME}."
+        pause
+        return 1
+    fi
+
+    parse_veranime_search "$html" > "$tsv" || true
+    select_search_result "$tsv" "$query"
+}
+
+valid_player_url_veranime() {
+    local src="$1"
+    [[ "$src" =~ ^https?:// ]] || return 1
+    case "$src" in
+        *javascript:*|*about:blank*|*vast.php*|*doubleclick*|*googlesyndication*|*googleads*|*adservice*|*adsystem*|*analytics*|*banner*) return 1 ;;
+    esac
+    return 0
+}
+
+iframe_urls_veranime() {
+    local html="$1"
+    tr '\r\n' '  ' < "$html" \
+        | grep -oE '<iframe[^>]*>' \
+        | awk '
+        {
+            tag = $0
+            src = ""
+            if (match(tag, /data-src="[^"]+"/)) {
+                s = substr(tag, RSTART, RLENGTH)
+                sub(/^data-src="/, "", s)
+                sub(/"$/, "", s)
+                src = s
+            } else if (match(tag, /[[:space:]]src="[^"]+"/)) {
+                s = substr(tag, RSTART, RLENGTH)
+                sub(/^[[:space:]]*src="/, "", s)
+                sub(/"$/, "", s)
+                src = s
+            }
+            if (src != "") print src
+        }' \
+        | awk '!seen[$0]++' \
+        | sed 's/&amp;/\&/g'
+}
+
+player_candidates_veranime() {
+    local html="$1" file="$WORK_DIR/iframes_veranime.txt" src
+    iframe_urls_veranime "$html" > "$file" || true
+    [[ -s "$file" ]] || return 0
+
+    while IFS= read -r src; do
+        case "$src" in
+            *zilla-networks.com/m3u8/*)
+                valid_player_url_veranime "$src" && printf '%s\n' "$src"
+                ;;
+        esac
+    done < "$file"
+
+    while IFS= read -r src; do
+        case "$src" in
+            *mp4upload.com*)
+                valid_player_url_veranime "$src" && printf '%s\n' "$src"
+                ;;
+        esac
+    done < "$file"
+
+    while IFS= read -r src; do
+        case "$src" in
+            *zilla-networks.com/m3u8/*|*mp4upload.com*) continue ;;
+        esac
+        valid_player_url_veranime "$src" && printf '%s\n' "$src"
+    done < "$file"
+}
+
+clean_video_url() {
+    printf '%s' "$1" | sed -e 's#\\/#/#g' -e 's/&amp;/\&/g' \
+        -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+}
+
+video_url_valid_veranime() {
+    local url="$1"
+    [[ "$url" =~ ^https?:// ]] || return 1
+    case "$url" in
+        *vast.php*|*doubleclick*|*googlesyndication*|*googleads*|*adservice*|*adsystem*|*analytics*|*banner*|*.jpg*|*.jpeg*|*.png*|*.gif*|*.webp*|*.css*|*.js*) return 1 ;;
+    esac
+    return 0
+}
+
+video_url_candidates_veranime() {
+    local html="$1" flat b64 encoded
+
+    flat=$(tr '\r\n' '  ' < "$html")
+
+    printf '%s' "$flat" | grep -oE '<(video|source)[^>]*[[:space:]]src="[^"]+"' \
+        | sed -E 's/^.*[[:space:]]src="([^"]+)"$/\1/' || true
+    printf '%s' "$flat" | grep -oE "<(video|source)[^>]*[[:space:]]src='[^']+'" \
+        | sed -E "s/^.*[[:space:]]src='([^']+)'$/\1/" || true
+    printf '%s' "$flat" | grep -oE '(url|file|source|src)[[:space:]]*:[[:space:]]*"[^"]+"' \
+        | sed -E 's/^.*:[[:space:]]*"([^"]+)"$/\1/' || true
+    printf '%s' "$flat" | grep -oE "(url|file|source|src)[[:space:]]*:[[:space:]]*'[^']+'" \
+        | sed -E "s/^.*:[[:space:]]*'([^']+)'$/\1/" || true
+
+    b64=$(printf '%s' "$flat" \
+        | grep -oE "(url|file|source|src)[[:space:]]*:[[:space:]]*atob\(['\"][A-Za-z0-9+/=_-]+['\"]\)" \
+        | sed -E "s/^.*atob\(['\"]([A-Za-z0-9+/=_-]+)['\"]\)$/\1/") || true
+    if [[ -z "$b64" ]]; then
+        b64=$(printf '%s' "$flat" \
+            | grep -oE "atob\(['\"][A-Za-z0-9+/=_-]+['\"]\)" \
+            | sed -E "s/^atob\(['\"]([A-Za-z0-9+/=_-]+)['\"]\)$/\1/") || true
+    fi
+    if [[ -n "$b64" ]]; then
+        while IFS= read -r encoded; do
+            [[ -n "$encoded" ]] || continue
+            encoded="${encoded//-/+}"
+            encoded="${encoded//_//}"
+            printf '%s\n' "$(decode_b64 "$encoded" 2>/dev/null || true)"
+        done <<< "$b64"
+    fi
+
+    printf '%s' "$flat" \
+        | grep -oE "https?://[^\"'<>[:space:]\\\\]+\.(m3u8|mp4)([^\"'<>[:space:]\\\\]*)?" || true
+}
+
+extract_video_url_veranime() {
+    local html="$1" candidate
+    while IFS= read -r candidate; do
+        [[ -n "$candidate" ]] || continue
+        candidate=$(clean_video_url "$candidate")
+        video_url_valid_veranime "$candidate" || continue
+        printf '%s' "$candidate"
+        return 0
+    done < <(video_url_candidates_veranime "$html")
+    return 1
+}
+
+resolve_stream_veranime() {
+    local ep_url="$1" html="$WORK_DIR/episode.html" player="$WORK_DIR/player.html" src
+
+    get "$ep_url" "$html" || return 1
+
+    while IFS= read -r src; do
+        [[ -n "$src" ]] || continue
+        case "$src" in
+            *zilla-networks.com/m3u8/*)
+                STREAM_URL="$src"
+                STREAM_REFERER="$src"
+                SOURCE_NAME="zilla HLS"
+                return 0
+                ;;
+        esac
+        get "$src" "$player" -e "$ep_url" || continue
+        STREAM_URL=$(extract_video_url_veranime "$player") || continue
+        STREAM_REFERER="$src"
+        case "$src" in
+            *mp4upload.com*) SOURCE_NAME="mp4upload" ;;
+            *bysekoze.com*) SOURCE_NAME="bysekoze" ;;
+            *doodstream.com*) SOURCE_NAME="doodstream" ;;
+            *voe.sx*) SOURCE_NAME="voe" ;;
+            *vidara.*) SOURCE_NAME="vidara" ;;
+            *mega.nz*) SOURCE_NAME="mega" ;;
+            *) SOURCE_NAME="reproductor" ;;
+        esac
+        return 0
+    done < <(player_candidates_veranime "$html")
+
+    return 1
+}
+
 # ══════════════════════════════════════════════════════════════
 # Módulo: src/90-playback.sh
 # ══════════════════════════════════════════════════════════════
@@ -504,7 +1059,7 @@ resolve_stream() {
 show_info() {
     local titulo="$1" etiqueta="$2" origen="$3"
     echo -e "  ${GREEN}${titulo}${NC}"
-    echo -e "  ${CYAN}${etiqueta}  ·  ${PURPLE}jkanime.net${CYAN}  ·  ${BLUE}${origen}${NC}"
+    echo -e "  ${CYAN}${etiqueta}  ·  ${PURPLE}${PROVIDER_NAME}${CYAN}  ·  ${BLUE}${origen}${NC}"
     thin_rule
     echo ""
 }
@@ -556,9 +1111,20 @@ play_media() {
     rm -rf "$wl_dir"
     mkdir -p "$wl_dir"
 
-    mpv --save-position-on-quit --watch-later-directory="$wl_dir" \
-        --start="$start" --msg-level=ffmpeg=no --force-media-title="$label" "$stream" \
-        > /dev/null
+    local args=(
+        --save-position-on-quit
+        "--watch-later-directory=$wl_dir"
+        "--start=$start"
+        --msg-level=ffmpeg=no
+        "--force-media-title=$label"
+    )
+    if [[ "$PROVIDER" == veranime ]]; then
+        args+=(--user-agent="$USER_AGENT")
+        args+=(--http-header-fields="Sec-Fetch-Site: same-origin,Referer: ${STREAM_REFERER},Accept-Language: es-ES,es;q=0.9")
+    fi
+    args+=("$stream")
+
+    mpv "${args[@]}" > /dev/null
 
     POSITION=$(watch_later_position "$wl_dir") || POSITION="$start"
 }
@@ -573,7 +1139,7 @@ play_media() {
 watch_anime() {
     local titulo="$1" anime_url="${2%/}"
     local html="$WORK_DIR/anime.html"
-    local es_pelicula=0 tipo total ultimo
+    local es_pelicula=0 tipo total ultimo ultimo_label
     local ep progress="00:00:00"
 
     echo -e "${CYAN}  Obteniendo página de \"${GREEN}${titulo}${CYAN}\"...${NC}"
@@ -583,11 +1149,10 @@ watch_anime() {
         return 0
     fi
 
-    tipo=$(grep -oE '<span>Tipo:</span>[[:space:]]+[^<]+' "$html" \
-        | tail -n 1 | sed -E 's/^<span>Tipo:<\/span>[[:space:]]+//') || true
+    tipo=$(get_anime_type "$html" "$anime_url") || true
     [[ "$tipo" == Pelicula* || "$tipo" == Película* ]] && es_pelicula=1
 
-    total=$(load_episodes "$html") || true
+    total=$(load_episodes "$html" "$anime_url") || true
     if [[ -z "$total" || ! "$total" =~ ^[0-9]+$ || "$total" -eq 0 || ! -s "$WORK_DIR/episodes.tsv" ]]; then
         echo -e "${RED}  No se encontraron episodios para \"${titulo}\".${NC}"
         echo -e "  Enlace: ${CYAN}${anime_url}${NC}"
@@ -596,10 +1161,12 @@ watch_anime() {
     fi
 
     ultimo=$(get_last_cap "$titulo")
+    ultimo_label="$ultimo"
+    [[ -n "$ultimo" ]] && ultimo_label=$(episode_display "$ultimo")
 
     banner "Anime: ${GREEN}${titulo}${NC}" \
         "Tipo:  ${YELLOW}${tipo}${NC}" \
-        "Último visto: ${GREEN}${ultimo:--}${NC}"
+        "Último visto: ${GREEN}${ultimo_label:--}${NC}"
 
     if (( CONTINUE )) && [[ -n "$ultimo" ]]; then
         if episode_exists "$ultimo"; then
@@ -607,7 +1174,7 @@ watch_anime() {
             progress=$(get_progress "$titulo")
         else
             warn "El episodio guardado (${ultimo}) ya no está disponible."
-            ep=$(pick_episode "$titulo" "$tipo" "$total" "$ultimo") || true
+            ep=$(pick_episode "$titulo" "$tipo" "$total" "$ultimo_label") || true
             [[ -z "$ep" ]] && return 0
         fi
     elif (( es_pelicula )); then
@@ -619,24 +1186,23 @@ watch_anime() {
             return 0
         fi
     else
-        ep=$(pick_episode "$titulo" "$tipo" "$total" "$ultimo") || true
+        ep=$(pick_episode "$titulo" "$tipo" "$total" "$ultimo_label") || true
         [[ -z "$ep" ]] && return 0
     fi
 
     while :; do
         clear_screen
 
-        local sufijo etiqueta
+        local etiqueta ep_url
         if (( es_pelicula )); then
-            sufijo=pelicula
             etiqueta="Película"
         else
-            sufijo="$ep"
-            etiqueta="Episodio $ep"
+            etiqueta=$(episode_label "$ep")
         fi
+        ep_url=$(episode_url "$anime_url" "$ep" "$es_pelicula") || true
 
         echo -e "${CYAN}  Obteniendo fuente del episodio...${NC}"
-        if resolve_stream "$anime_url/$sufijo/"; then
+        if resolve_stream "$ep_url"; then
             show_info "$titulo" "$etiqueta" "$SOURCE_NAME"
             echo -e "${CYAN}  Reproduciendo con mpv...${NC}"
             play_media "$STREAM_URL" "$titulo - $etiqueta" "$progress"
@@ -646,7 +1212,6 @@ watch_anime() {
             echo -e "${RED}  No se pudo obtener un enlace de video para este episodio.${NC}"
         fi
 
-        # El menú se repite hasta que la acción cambie de episodio o salga.
         local accion
         while :; do
             thin_rule
@@ -662,24 +1227,28 @@ watch_anime() {
 
             case "${accion:-}" in
                 *Siguiente)
-                    if (( ep >= total )); then
+                    local siguiente
+                    siguiente=$(episode_next "$ep") || true
+                    if [[ -z "$siguiente" ]]; then
                         echo -e "  ${YELLOW}Ya estás en el último episodio.${NC}"
                         continue
                     fi
-                    ep=$((ep + 1))
+                    ep="$siguiente"
                     ;;
                 *Anterior)
-                    if (( ep <= 1 )); then
+                    local anterior
+                    anterior=$(episode_prev "$ep") || true
+                    if [[ -z "$anterior" ]]; then
                         echo -e "  ${YELLOW}Ya estás en el primer episodio.${NC}"
                         continue
                     fi
-                    ep=$((ep - 1))
+                    ep="$anterior"
                     ;;
                 *Repetir)
                     ;;
                 *Episodios)
                     local elegido
-                    elegido=$(pick_episode "$titulo" "$tipo" "$total" "$ep") || true
+                    elegido=$(pick_episode "$titulo" "$tipo" "$total" "$(episode_display "$ep")") || true
                     [[ -z "$elegido" ]] && continue
                     ep="$elegido"
                     ;;
@@ -704,6 +1273,15 @@ watch_anime() {
 
 # ── Punto de entrada y argumentos ───────────────────────────
 main() {
+    if [[ -n "$SET_PROVIDER" ]]; then
+        if ! set_provider_config "$SET_PROVIDER"; then
+            fail "No se pudo guardar el proveedor predeterminado."
+        fi
+        echo -e "  ${GREEN}Proveedor predeterminado guardado:${NC} ${SET_PROVIDER} ($(provider_display_name "$SET_PROVIDER"))"
+        return 0
+    fi
+
+    resolve_provider
     ENVIRONMENT=$(detect_env)
 
     local deps=(curl fzf jq grep sed awk base64)
@@ -720,7 +1298,7 @@ main() {
     while :; do
         if [[ -z "$query" ]]; then
             clear_screen
-            banner "${GREEN}✦ Catálogo — jkanime.net${NC}"
+            banner "${GREEN}✦ Catálogo — ${PROVIDER_NAME}${NC}"
             if ! read -rp "$(echo -e "  ${CYAN}✦ Escribe el nombre del anime: ${NC}")" query; then
                 echo
                 exit 0
@@ -757,6 +1335,50 @@ parse_args() {
                 ;;
             -c|--continue)
                 CONTINUE=1
+                ;;
+            -p|--provider)
+                if (( $# < 2 )) || [[ -z "$2" ]]; then
+                    echo -e "${RED}Falta el nombre del proveedor para $1.${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                if ! provider_valid "$2"; then
+                    echo -e "${RED}Proveedor no válido: $2${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                PROVIDER_CLI="$2"
+                shift
+                ;;
+            --provider=*)
+                PROVIDER_CLI="${1#*=}"
+                if ! provider_valid "$PROVIDER_CLI"; then
+                    echo -e "${RED}Proveedor no válido: $PROVIDER_CLI${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                ;;
+            --set-provider)
+                if (( $# < 2 )) || [[ -z "$2" ]]; then
+                    echo -e "${RED}Falta el nombre del proveedor para $1.${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                if ! provider_valid "$2"; then
+                    echo -e "${RED}Proveedor no válido: $2${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                SET_PROVIDER="$2"
+                shift
+                ;;
+            --set-provider=*)
+                SET_PROVIDER="${1#*=}"
+                if ! provider_valid "$SET_PROVIDER"; then
+                    echo -e "${RED}Proveedor no válido: $SET_PROVIDER${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
                 ;;
             --)
                 shift

@@ -1,5 +1,14 @@
 # ── Punto de entrada y argumentos ───────────────────────────
 main() {
+    if [[ -n "$SET_PROVIDER" ]]; then
+        if ! set_provider_config "$SET_PROVIDER"; then
+            fail "No se pudo guardar el proveedor predeterminado."
+        fi
+        echo -e "  ${GREEN}Proveedor predeterminado guardado:${NC} ${SET_PROVIDER} ($(provider_display_name "$SET_PROVIDER"))"
+        return 0
+    fi
+
+    resolve_provider
     ENVIRONMENT=$(detect_env)
 
     local deps=(curl fzf jq grep sed awk base64)
@@ -16,7 +25,7 @@ main() {
     while :; do
         if [[ -z "$query" ]]; then
             clear_screen
-            banner "${GREEN}✦ Catálogo — jkanime.net${NC}"
+            banner "${GREEN}✦ Catálogo — ${PROVIDER_NAME}${NC}"
             if ! read -rp "$(echo -e "  ${CYAN}✦ Escribe el nombre del anime: ${NC}")" query; then
                 echo
                 exit 0
@@ -53,6 +62,50 @@ parse_args() {
                 ;;
             -c|--continue)
                 CONTINUE=1
+                ;;
+            -p|--provider)
+                if (( $# < 2 )) || [[ -z "$2" ]]; then
+                    echo -e "${RED}Falta el nombre del proveedor para $1.${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                if ! provider_valid "$2"; then
+                    echo -e "${RED}Proveedor no válido: $2${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                PROVIDER_CLI="$2"
+                shift
+                ;;
+            --provider=*)
+                PROVIDER_CLI="${1#*=}"
+                if ! provider_valid "$PROVIDER_CLI"; then
+                    echo -e "${RED}Proveedor no válido: $PROVIDER_CLI${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                ;;
+            --set-provider)
+                if (( $# < 2 )) || [[ -z "$2" ]]; then
+                    echo -e "${RED}Falta el nombre del proveedor para $1.${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                if ! provider_valid "$2"; then
+                    echo -e "${RED}Proveedor no válido: $2${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
+                SET_PROVIDER="$2"
+                shift
+                ;;
+            --set-provider=*)
+                SET_PROVIDER="${1#*=}"
+                if ! provider_valid "$SET_PROVIDER"; then
+                    echo -e "${RED}Proveedor no válido: $SET_PROVIDER${NC}" >&2
+                    echo -e "${CYAN}Proveedores disponibles: jkanime, veranime.${NC}" >&2
+                    exit 1
+                fi
                 ;;
             --)
                 shift

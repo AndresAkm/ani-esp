@@ -14,15 +14,20 @@ show_help() {
     Uso: ani-esp [opciones] [búsqueda]
 
     Opciones:
-      -h, --help       Mostrar ayuda
-      -v, --version    Mostrar versión
-      -c, --continue   Retomar el anime desde su último episodio guardado
+      -h, --help                Mostrar ayuda
+      -v, --version             Mostrar versión
+      -c, --continue            Retomar el anime desde su último episodio guardado
+      -p, --provider <nombre>   Usar jkanime o veranime en esta ejecución
+          --set-provider <nombre>
+                                Guardar el proveedor predeterminado
 
     Ejemplos:
       ani-esp
       ani-esp "sousou no frieren"
       ani-esp -c "sousou no frieren"
       ani-esp -c
+      ani-esp -p veranime "frieren"
+      ani-esp --set-provider veranime
 
 EOF
 }

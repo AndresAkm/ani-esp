@@ -175,6 +175,38 @@ check_eq "player_candidates prefiere um" "https://jkanime.net/jkplayer/um?e=u" \
 check_eq "player_candidates segundo es tengu" "https://jkanime.net/jkplayer/tengu?e=t" \
     "$(unit_value 'player_candidates "$FIXTURE_DIR/episode_frieren.html" | sed -n 2p')"
 
+expected=$(printf 'https://verani.me/magia/\tMagia & Aventura\nhttps://verani.me/pelicula/test/\tPelícula "Test"')
+check_eq "parse_veranime_search extrae tarjetas y entidades" "$expected" \
+    "$(unit_value 'parse_veranime_search "$FIXTURE_DIR/verani_search_mixta.html"')"
+
+expected=$(printf '%s\n' \
+    $'10001\tT1 E1\tEl final de la aventura\thttps://verani.me/sousou-no-frieren/capitulo-1-el-final-de-la-aventura/' \
+    $'10010\tT1 E10\tUna maga poderosa\thttps://verani.me/sousou-no-frieren/capitulo-10-una-maga-poderosa/' \
+    $'10011\tT1 E11\tMagia & algo\thttps://verani.me/sousou-no-frieren/capitulo-11-magia/' \
+    $'20002\tT2 E2\tCapitulo 2\thttps://verani.me/sousou-no-frieren/episodio-2/' \
+    $'20010\tT2 E10\tCapitulo 10\thttps://verani.me/sousou-no-frieren/episodio-2x10/')
+check_eq "parse_veranime_episodes ordena y agrupa temporadas" "$expected" \
+    "$(unit_value 'parse_veranime_episodes "$FIXTURE_DIR/verani_anime_frieren.html"')"
+
+expected=$(printf '%s\n' \
+    'https://player.zilla-networks.com/m3u8/abc123' \
+    'https://www.mp4upload.com/embed-77ecr9my5wbn.html' \
+    'https://bysekoze.com/e/aaa' \
+    'https://doodstream.com/e/legacy')
+check_eq "player_candidates_veranime prioriza y limpia iframes" "$expected" \
+    "$(unit_value 'player_candidates_veranime "$FIXTURE_DIR/verani_episode.html"')"
+
+check_eq "extract_video_url_veranime video directo" "https://a3.mp4upload.com:183/d/abc/video.mp4" \
+    "$(unit_value 'extract_video_url_veranime "$FIXTURE_DIR/verani_player_mp4upload.html"')"
+check_eq "extract_video_url_veranime atob" "https://cdn.example/verani_atob.m3u8" \
+    "$(unit_value 'extract_video_url_veranime "$FIXTURE_DIR/verani_player_atob.html"')"
+check_eq "extract_video_url_veranime desescapa JS y entidades" "https://cdn.example/verani_escape.mp4?token=1&x=2" \
+    "$(unit_value 'extract_video_url_veranime "$FIXTURE_DIR/verani_player_escape.html"')"
+check_eq "extract_video_url_veranime descarta anuncios" "https://cdn.example/real.mp4" \
+    "$(unit_value 'extract_video_url_veranime "$FIXTURE_DIR/verani_player_ad.html"')"
+check_eq "extract_video_url_veranime fallback URL directa" "https://cdn.example/generico.m3u8?token=abc" \
+    "$(unit_value 'extract_video_url_veranime "$FIXTURE_DIR/verani_player_generic.html"')"
+
 # ── Flujo completo ───────────────────────────────────────────
 CASE=$(make_case flujo)
 set_queue "$CASE" \
@@ -326,6 +358,7 @@ CASE=$(make_case cli_meta)
 cli "$CASE" -h
 check_eq "-h: exit 0" "0" "$LAST_CODE"
 check_contains "-h: muestra uso" "$LAST_OUT" "Uso: ani-esp"
+check_contains "-h: muestra opción de proveedor" "$LAST_OUT" "--provider"
 check_true "-h: no crea historial" test ! -e "$CASE/home/ani-esp"
 
 cli "$CASE" -v
@@ -339,6 +372,93 @@ cli "$CASE" --desconocida
 check_eq "opción inválida: exit 1" "1" "$LAST_CODE"
 check_contains "opción inválida: error" "$LAST_OUT" "Opción no reconocida"
 check_true "opción inválida: no crea historial" test ! -e "$CASE/home/ani-esp"
+
+CASE=$(make_case set_provider)
+cli "$CASE" --set-provider veranime
+check_eq "set-provider: exit 0" "0" "$LAST_CODE"
+check_contains "set-provider: confirma proveedor" "$LAST_OUT" "veranime"
+check_eq "set-provider: escribe config" "PROVIDER=veranime" "$(cat "$CASE/home/ani-esp/config")"
+check_true "set-provider: no crea historial" test ! -e "$CASE/home/ani-esp/history.json"
+
+CASE=$(make_case invalid_provider)
+cli "$CASE" -p inventado
+check_eq "-p inválido: exit 1" "1" "$LAST_CODE"
+check_contains "-p inválido: avisa" "$LAST_OUT" "Proveedor no válido"
+check_true "-p inválido: no crea historial" test ! -e "$CASE/home/ani-esp"
+cli "$CASE" --provider=inventado
+check_eq "--provider inválido: exit 1" "1" "$LAST_CODE"
+check_contains "--provider inválido: avisa" "$LAST_OUT" "Proveedor no válido"
+cli "$CASE" -p
+check_eq "-p sin valor: exit 1" "1" "$LAST_CODE"
+check_contains "-p sin valor: avisa" "$LAST_OUT" "Falta el nombre del proveedor"
+cli "$CASE" --set-provider inventado
+check_eq "set-provider inválido: exit 1" "1" "$LAST_CODE"
+check_contains "set-provider inválido: avisa" "$LAST_OUT" "Proveedor no válido"
+check_true "set-provider inválido: no crea config" test ! -e "$CASE/home/ani-esp/config"
+cli "$CASE" --set-provider
+check_eq "set-provider sin valor: exit 1" "1" "$LAST_CODE"
+check_contains "set-provider sin valor: avisa" "$LAST_OUT" "Falta el nombre del proveedor"
+
+CASE=$(make_case veranime_flow)
+cli "$CASE" --set-provider veranime
+set_queue "$CASE" \
+    "T1 E10  ·  Una maga poderosa" \
+    "▶  Siguiente" \
+    "◀  Anterior" \
+    "✕  Salir"
+cli "$CASE" "frieren"
+check_eq "veranime: exit 0" "0" "$LAST_CODE"
+check_contains "veranime: muestra proveedor" "$LAST_OUT" "verani.me"
+check_contains "veranime: muestra fuente zilla" "$LAST_OUT" "zilla HLS"
+check_file_contains "veranime: busca en verani.me" "$CASE/curl.log" "GET https://verani.me/?s=frieren"
+check_true "veranime: carga ficha" grep -qFx -- "GET https://verani.me/sousou-no-frieren/" "$CASE/curl.log"
+check_file_contains "veranime: resuelve episodio T1 E10" "$CASE/curl.log" "https://verani.me/sousou-no-frieren/capitulo-10-una-maga-poderosa/"
+check_file_contains "veranime: resuelve siguiente T1 E11" "$CASE/curl.log" "https://verani.me/sousou-no-frieren/capitulo-11-magia/"
+check_eq "veranime: tres reproducciones" "3" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_file_contains "veranime: usa zilla directo" "$CASE/mpv.log" "https://player.zilla-networks.com/m3u8/abc123"
+check_file_contains "veranime: etiqueta T1 E10" "$CASE/mpv.log" "Frieren: Tras finalizar el viaje - T1 E10"
+check_file_contains "veranime: etiqueta T1 E11" "$CASE/mpv.log" "Frieren: Tras finalizar el viaje - T1 E11"
+check_file_contains "veranime: headers para zilla" "$CASE/mpv.log" "Sec-Fetch-Site: same-origin,Referer: https://player.zilla-networks.com/m3u8/abc123,Accept-Language: es-ES,es;q=0.9"
+check_file_contains "veranime: user-agent en mpv" "$CASE/mpv.log" "--user-agent=Mozilla/5.0"
+check_file_not_contains "veranime: no consulta servidores descartados" "$CASE/curl.log" "bysekoze.com"
+check_eq "veranime: último capítulo compuesto" "10010" "$(history_field "$CASE" '.animes["Frieren: Tras finalizar el viaje"].last_cap')"
+check_eq "veranime: progreso guardado" "00:01:05" "$(history_field "$CASE" '.animes["Frieren: Tras finalizar el viaje"].progress')"
+
+CASE=$(make_case veranime_movie)
+set_queue "$CASE" "⏎  Menú"
+cli "$CASE" -p veranime "coraline"
+check_eq "veranime película: exit 0" "0" "$LAST_CODE"
+check_true "veranime -p: no escribe config" test ! -e "$CASE/home/ani-esp/config"
+check_file_contains "veranime película: busca en verani.me" "$CASE/curl.log" "GET https://verani.me/?s=coraline"
+check_file_contains "veranime película: carga ficha" "$CASE/curl.log" "https://verani.me/pelicula/los-mundos-de-coraline/"
+check_file_contains "veranime película: resuelve mp4upload" "$CASE/curl.log" "GET https://www.mp4upload.com/embed-movie.html"
+check_file_not_contains "veranime película: prioriza mp4upload" "$CASE/curl.log" "bysekoze.com"
+check_eq "veranime película: una reproducción" "1" "$(wc -l < "$CASE/mpv.log" | tr -d ' ')"
+check_file_contains "veranime película: extrae mp4 directo" "$CASE/mpv.log" "https://a3.mp4upload.com:183/d/abc/video.mp4"
+check_file_contains "veranime película: etiqueta" "$CASE/mpv.log" "Los mundos de Coraline - Película"
+check_file_contains "veranime película: referer mp4upload" "$CASE/mpv.log" "Referer: https://www.mp4upload.com/embed-movie.html"
+check_file_contains "veranime película: usuario en mpv" "$CASE/mpv.log" "--user-agent=Mozilla/5.0"
+check_eq "veranime película: guarda capítulo 1" "1" "$(history_field "$CASE" '.animes["Los mundos de Coraline"].last_cap')"
+
+CASE=$(make_case provider_override)
+mkdir -p "$CASE/home/ani-esp"
+printf 'PROVIDER=veranime\n' > "$CASE/home/ani-esp/config"
+set_queue "$CASE" "1  ·  No Source - 1" "✕  Salir"
+cli "$CASE" -p jkanime "nosource"
+check_eq "-p sobre config: exit 0" "0" "$LAST_CODE"
+check_file_contains "-p sobre config: usa jkanime" "$CASE/curl.log" "GET https://jkanime.net/buscar/nosource/"
+check_file_not_contains "-p sobre config: no usa verani.me" "$CASE/curl.log" "https://verani.me/"
+check_eq "-p sobre config: conserva config" "PROVIDER=veranime" "$(cat "$CASE/home/ani-esp/config")"
+
+CASE=$(make_case invalid_saved_provider)
+mkdir -p "$CASE/home/ani-esp"
+printf 'PROVIDER=inventado\n' > "$CASE/home/ani-esp/config"
+set_queue "$CASE" "1  ·  No Source - 1" "✕  Salir"
+cli "$CASE" "nosource"
+check_eq "config inválida: exit 0" "0" "$LAST_CODE"
+check_contains "config inválida: avisa" "$LAST_OUT" "no es válido"
+check_file_contains "config inválida: usa jkanime" "$CASE/curl.log" "GET https://jkanime.net/buscar/nosource/"
+check_file_not_contains "config inválida: no usa verani.me" "$CASE/curl.log" "https://verani.me/"
 
 # ── Resumen ──────────────────────────────────────────────────
 printf '\n%d ok, %d fallos\n' "$PASS" "$FAIL"

@@ -1,6 +1,6 @@
 # ani-esp
 
-Fork de [ani-es](https://github.com/Zhuchii/ani-es) — cliente CLI para ver anime en español desde **jkanime.net** usando **mpv**.
+Fork de [ani-es](https://github.com/Zhuchii/ani-es) — cliente CLI para ver anime en español desde **jkanime.net** y **verani.me** usando **mpv**.
 
 ## Diferencias con ani-es
 
@@ -14,6 +14,7 @@ Fork de [ani-es](https://github.com/Zhuchii/ani-es) — cliente CLI para ver ani
 | Archivos de descarga | En el directorio actual | ✅ Directorio temporal que se borra al salir |
 | Mensaje de actualización roto | ✅ (molesto) | ❌ Eliminado |
 | Errores de jq | ✅ | ❌ Suprimidos |
+| Proveedores | Solo jkanime.net | ✅ jkanime.net y verani.me |
 
 ## Descarga
 
@@ -51,14 +52,32 @@ ani-esp                          # buscar anime (interactivo)
 ani-esp "nombre anime"           # búsqueda directa
 ani-esp -c "nombre anime"        # retomar desde el último episodio guardado
 ani-esp -c                       # retomar el último anime del historial
+ani-esp -p veranime "frieren"    # usar verani.me solo en esta ejecución
+ani-esp --set-provider veranime  # guardar veranime como proveedor predeterminado
 ani-esp -h                       # ayuda
 ani-esp -v                       # versión
 ```
 
+## Proveedores
+
+`jkanime` es el proveedor predeterminado. `veranime` consulta **verani.me**,
+incluyendo series con temporadas y películas.
+
+- `-p <nombre>` / `--provider <nombre>` elige el proveedor solo para esa ejecución
+  (`jkanime` o `veranime`). Tiene prioridad sobre la configuración guardada.
+- `--set-provider <nombre>` guarda el proveedor predeterminado en
+  `~/ani-esp/config` con el formato `PROVIDER=veranime`.
+- Si el archivo no existe o contiene un proveedor inválido, se usa `jkanime`
+  (con un aviso en el segundo caso).
+- En VerAnime se priorizan los reproductores Zilla HLS y mp4upload; si ninguno
+  responde, se prueban los demás iframes disponibles. Los episodios se muestran
+  como `T1 E1`, `T2 E10`, etc., y el historial guarda una clave numérica
+  equivalente.
+
 ## Flujo de uso
 
 1. Ejecutas `ani-esp`
-2. Escribes el nombre del anime → busca en jkanime.net y muestra las coincidencias
+2. Escribes el nombre del anime → busca en el proveedor activo y muestra las coincidencias
 3. Seleccionas el anime → eliges episodio (con `-c` se salta este paso; sin nombre usa el último anime del historial)
 4. Panel de info (episodio, proveedor) → mpv reproduce desde el minuto guardado
 5. Al terminar, menú interactivo: siguiente, repetir, anterior, episodios, salir, menú
@@ -107,11 +126,13 @@ src/
 ├── 15-system.sh       # detectar entorno (Linux/WSL/Termux) y dependencias
 ├── 20-temp.sh         # directorio temporal y limpieza (trap EXIT)
 ├── 30-network.sh      # curl, url_encode, base64
+├── 35-provider.sh     # proveedores, configuración y validación
 ├── 40-history.sh      # historial JSON v2, migraciones y persistencia
 ├── 50-ui.sh           # selector fzf, ayuda y versión
 ├── 60-search.sh       # búsqueda y selección de anime
-├── 70-anime.sh        # episodios por AJAX y selector
+├── 70-anime.sh        # episodios, claves y navegación
 ├── 80-stream.sh       # extracción de iframes y URL del stream
+├── 85-veranime.sh     # parsers y resolución de VerAnime
 ├── 90-playback.sh     # mpv/VLC, posición watch-later
 ├── 95-watch.sh        # bucle de reproducción y menú de acciones
 └── 99-main.sh         # main, parseo de argumentos y entrada
@@ -135,11 +156,13 @@ Datos en tiempo de ejecución:
 
 ```
 ~/ani-esp/
-└── history.json      # historial de reproducción
+├── history.json      # historial de reproducción
+└── config            # proveedor predeterminado (opcional)
 ```
 
-Los archivos que se descargan de jkanime.net van a un directorio temporal propio de
-cada ejecución y se borran al salir; el script no escribe nada en el directorio actual.
+Los archivos que se descargan de los proveedores van a un directorio temporal
+propio de cada ejecución y se borran al salir; el script no escribe nada en el
+directorio actual.
 
 ## Dependencias
 
@@ -158,8 +181,9 @@ bash tests/run.sh
 La suite no usa red: trae fixtures HTML/JSON y stubs de `curl`, `fzf` y `mpv`.
 Requiere `jq` igual que el script (y `cmp` para verificar el build). Cubre parseo,
 flujo completo, menú, `-c` con y sin argumento, películas, historial
-v2/migraciones/corrupción, opciones de CLI, el fallo sin fuente y que `ani-esp`
-esté sincronizado con `src/`.
+v2/migraciones/corrupción, opciones de CLI, proveedores y su configuración,
+flujos y extracción de VerAnime, el fallo sin fuente y que `ani-esp` esté
+sincronizado con `src/`.
 
 ## Compatibilidad
 
@@ -169,4 +193,4 @@ macOS/BSD (no verificado). Termux está soportado sin retomar el minuto de repro
 
 ## Licencia
 
-Misma que el proyecto original. Los animes se obtienen de **jkanime.net** — este proyecto solo automatiza la búsqueda y reproducción.
+Misma que el proyecto original. Los animes se obtienen de **jkanime.net** y **verani.me** — este proyecto solo automatiza la búsqueda y reproducción.
